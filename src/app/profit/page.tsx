@@ -31,6 +31,7 @@ export default function ProfitPage() {
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc')
   const [viewMode, setViewMode] = useState<ProfitViewMode>('detail')
   const [rollingMonthRows, setRollingMonthRows] = useState<RollingMonthRow[]>([])
+  const [currentMonthExtra, setCurrentMonthExtra] = useState<RollingMonthRow | null>(null)
   const [rollingMonthLoading, setRollingMonthLoading] = useState(false)
   const [rollingMonthReferenceMonth, setRollingMonthReferenceMonth] = useState<string | null>(null)
   const rollingMonthCount = rollingMonthCountForView(viewMode)
@@ -54,6 +55,7 @@ export default function ProfitPage() {
     const load = async () => {
       setRollingMonthLoading(true)
       setRollingMonthRows([])
+      setCurrentMonthExtra(null)
       try {
         const response = await fetch(
           `/api/profit/monthly-summary?months=${rollingMonthCount}`,
@@ -63,6 +65,7 @@ export default function ProfitPage() {
         const data = await response.json()
         if (!cancelled && data?.months) {
           setRollingMonthRows(data.months)
+          setCurrentMonthExtra(data.currentMonthExtra ?? null)
           setRollingMonthReferenceMonth(data.referenceMonth ?? null)
         }
       } catch (e) {
@@ -146,10 +149,8 @@ export default function ProfitPage() {
       rollingMonthsSortedDesc.reduce((sum, row) => sum + row.currentProfit, 0) / n
     const potentialProfit =
       rollingMonthsSortedDesc.reduce((sum, row) => sum + row.potentialProfit, 0) / n
-    const rentCollected = rollingMonthsSortedDesc.reduce(
-      (sum, row) => sum + (row.rentCollected || 0),
-      0,
-    )
+    const rentCollected =
+      rollingMonthsSortedDesc.reduce((sum, row) => sum + (row.rentCollected || 0), 0) / n
     return { currentProfit, potentialProfit, rentCollected }
   }, [rollingMonthsSortedDesc])
 
@@ -222,7 +223,11 @@ export default function ProfitPage() {
     const refMonth =
       rollingMonthReferenceMonth ?? new Date().toISOString().slice(0, 7)
     const periodLabel = monthCount === 12 ? '12 months' : '6 months'
-    const skeletonCount = monthCount
+    const separateCurrentMonth = new Date().getDate() < 25
+    const skeletonCount = monthCount + (separateCurrentMonth ? 1 : 0)
+    const displayRows = currentMonthExtra
+      ? [currentMonthExtra, ...rollingMonthsSortedDesc]
+      : rollingMonthsSortedDesc
     const gridClass =
       monthCount === 12 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
 
@@ -250,7 +255,7 @@ export default function ProfitPage() {
               </span>
               {!rollingMonthLoading && (
                 <span className="ml-1 text-xs font-semibold normal-case tracking-normal text-cyan-300">
-                  ({formatCurrency(rollingMonthAverages.rentCollected || 0)})
+                  avg {formatCurrency(rollingMonthAverages.rentCollected || 0)}
                 </span>
               )}
             </p>
@@ -281,15 +286,16 @@ export default function ProfitPage() {
               </div>
             ))}
           </div>
-        ) : rollingMonthsSortedDesc.length === 0 ? (
+        ) : displayRows.length === 0 ? (
           <p className="relative py-10 text-center text-sm text-slate-400">
             Could not load monthly summary. Try again or refresh the page.
           </p>
         ) : (
           <div className={`relative grid ${gridClass} gap-2`}>
-            {rollingMonthsSortedDesc.map((row) => {
+            {displayRows.map((row) => {
               const curPositive = row.currentProfit >= 0
               const isCurrentMonth = row.month === refMonth
+              const isExtra = currentMonthExtra?.month === row.month
               return (
                 <article
                   key={row.month}
@@ -315,6 +321,7 @@ export default function ProfitPage() {
                     )}
                     <span className="min-w-0 text-[10px] font-medium leading-tight text-slate-700 sm:text-[11px]">
                       {formatMonthSpelled(row.month)}
+                      {isExtra ? ' · current' : ''}
                     </span>
                   </header>
 

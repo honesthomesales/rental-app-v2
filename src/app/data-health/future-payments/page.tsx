@@ -120,7 +120,7 @@ export default function FuturePaymentsReviewPage() {
         </div>
         <div className="flex gap-2">
           <Link
-            href="/data-health"
+            href="/deals-docs?view=health"
             className="px-3 py-2 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
           >
             Back to Data Health

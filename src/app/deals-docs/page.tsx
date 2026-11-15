@@ -1,14 +1,18 @@
 'use client'
 
-import { Suspense, useCallback, useMemo } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import DealsPanel from '@/components/deals-docs/DealsPanel'
 import DocumentsPanel from '@/components/deals-docs/DocumentsPanel'
+import CommunicationApprovalsPage from '@/app/communication-approvals/page'
+import DataHealthPage from '@/app/data-health/page'
 
-export type DealsDocsView = 'deals' | 'docs'
+export type DealsDocsView = 'deals' | 'docs' | 'approvals' | 'health'
 
 function parseView(raw: string | null): DealsDocsView {
   if (raw === 'docs' || raw === 'documents' || raw === 'document') return 'docs'
+  if (raw === 'approvals' || raw === 'communications') return 'approvals'
+  if (raw === 'health' || raw === 'data-health') return 'health'
   return 'deals'
 }
 
@@ -20,6 +24,33 @@ function DealsDocsInner() {
     () => parseView(searchParams.get('view')),
     [searchParams],
   )
+  const [communicationsEnabled, setCommunicationsEnabled] = useState(false)
+  const [showDataHealth, setShowDataHealth] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          credentials: 'include',
+          cache: 'no-store',
+        })
+        if (!res.ok) return
+        const data = await res.json()
+        if (cancelled) return
+        const isOwner = data.role === 'owner'
+        setShowDataHealth(isOwner)
+        setCommunicationsEnabled(
+          isOwner && Boolean(data.features?.tenantCommunicationsEnabled),
+        )
+      } catch {
+        /* ignore */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const setView = useCallback(
     (next: DealsDocsView) => {
@@ -37,7 +68,7 @@ function DealsDocsInner() {
         <div
           className="mt-4 inline-flex rounded-md border border-gray-200 bg-gray-50 p-0.5"
           role="group"
-          aria-label="Deals or Docs view"
+          aria-label="Deals, Docs, Communication Approvals, or Data Health"
         >
           <button
             type="button"
@@ -65,9 +96,47 @@ function DealsDocsInner() {
           >
             Docs
           </button>
+          {communicationsEnabled && (
+            <button
+              type="button"
+              onClick={() => setView('approvals')}
+              className={`px-3 py-2 text-sm font-medium rounded transition-colors ${
+                view === 'approvals'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-gray-700 hover:bg-gray-100'
+              }`}
+              aria-pressed={view === 'approvals'}
+              data-testid="deals-docs-toggle-approvals"
+            >
+              Communication Approvals
+            </button>
+          )}
+          {showDataHealth && (
+            <button
+              type="button"
+              onClick={() => setView('health')}
+              className={`px-3 py-2 text-sm font-medium rounded transition-colors ${
+                view === 'health'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-gray-700 hover:bg-gray-100'
+              }`}
+              aria-pressed={view === 'health'}
+              data-testid="deals-docs-toggle-health"
+            >
+              Data Health
+            </button>
+          )}
         </div>
       </div>
-      {view === 'deals' ? <DealsPanel /> : <DocumentsPanel />}
+      {view === 'deals' ? (
+        <DealsPanel />
+      ) : view === 'docs' ? (
+        <DocumentsPanel />
+      ) : view === 'approvals' ? (
+        <CommunicationApprovalsPage />
+      ) : (
+        <DataHealthPage />
+      )}
     </div>
   )
 }

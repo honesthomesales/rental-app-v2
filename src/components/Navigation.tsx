@@ -14,10 +14,8 @@ import {
   ReceiptPercentIcon,
   ShoppingBagIcon,
   ExclamationTriangleIcon,
-  ShieldCheckIcon,
-  ChatBubbleLeftRightIcon,
 } from '@heroicons/react/24/outline'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   performLogoutAndRedirect,
   useAuth,
@@ -37,47 +35,11 @@ const navigation = [
   { name: 'Profit', href: '/profit', icon: ChartBarIcon },
 ]
 
-const ownerNavigationAlways = [
-  { name: 'Data Health', href: '/data-health', icon: ShieldCheckIcon },
-]
-
-const ownerCommunicationsNav = {
-  name: 'Communication Approvals',
-  href: '/communication-approvals',
-  icon: ChatBubbleLeftRightIcon,
-}
-
 export function Navigation() {
   const pathname = usePathname()
   const auth = useAuth()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [isOwner, setIsOwner] = useState(false)
-  const [communicationsEnabled, setCommunicationsEnabled] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
-
-  useEffect(() => {
-    if (auth.status !== 'authenticated') {
-      setIsOwner(false)
-      setCommunicationsEnabled(false)
-      return
-    }
-    void (async () => {
-      try {
-        const res = await fetch('/api/auth/session', {
-          credentials: 'include',
-          cache: 'no-store',
-        })
-        if (!res.ok) return
-        const data = await res.json()
-        setIsOwner(data.role === 'owner')
-        setCommunicationsEnabled(
-          Boolean(data.features?.tenantCommunicationsEnabled),
-        )
-      } catch {
-        /* ignore */
-      }
-    })()
-  }, [auth.status])
 
   const handleSignOut = async () => {
     if (signingOut) return
@@ -110,16 +72,9 @@ export function Navigation() {
       </a>
     )
 
-  const ownerNavigation = [
-    ...(communicationsEnabled ? [ownerCommunicationsNav] : []),
-    ...ownerNavigationAlways,
-  ]
-
-  // Incoming Payments Review stays available at /incoming-payments and Data Health
-  // when unresolved provider exceptions exist; it is not in normal navigation.
-  const navItems = isOwner
-    ? [...navigation, ...ownerNavigation]
-    : navigation
+  // Owner tools that used to sit in this bar now live on the Deals / Docs page.
+  // Incoming Payments Review stays available at /incoming-payments.
+  const navItems = navigation
 
   const renderNavLink = (
     item: (typeof navigation)[0],

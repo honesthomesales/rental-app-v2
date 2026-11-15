@@ -112,6 +112,7 @@ export default function PaymentsPage() {
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
   const [showEditPaymentsModal, setShowEditPaymentsModal] = useState(false)
   const [invoicePayments, setInvoicePayments] = useState<any[]>([])
+  const [paymentListMode, setPaymentListMode] = useState<'invoice' | 'recent'>('invoice')
   const [loadingPayments, setLoadingPayments] = useState(false)
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null)
   const [editingPayment, setEditingPayment] = useState<any | null>(null)
@@ -773,16 +774,25 @@ p{margin:12pt 0 0}
     setShowPaymentModal(true)
   }
 
-  const handleEditPayments = async (invoice: Invoice) => {
-    
+  const handleEditPayments = async (
+    invoice: Invoice,
+    mode: 'invoice' | 'recent' = 'invoice',
+  ) => {
     setEditingInvoice(invoice)
     setShowEditPaymentsModal(true)
+    setPaymentListMode(mode)
     setLoadingPayments(true)
     setInvoicePayments([]) // Clear previous payments
 
     try {
-      // Fetch all payments for this invoice
-      const url = `/api/payments?invoiceId=${invoice.id}`
+      const leaseId = invoice.lease_id || selectedLease?.lease.id
+      if (mode === 'recent' && !leaseId) {
+        throw new Error('This invoice is not linked to a lease')
+      }
+      const url =
+        mode === 'recent'
+          ? `/api/payments?leaseId=${leaseId}&limit=10`
+          : `/api/payments?invoiceId=${invoice.id}`
       
       const response = await fetch(url)
       
@@ -805,11 +815,11 @@ p{margin:12pt 0 0}
         return String(b.id || '').localeCompare(String(a.id || ''))
       })
 
-      if (paymentsArray.length === 0) {
+      if (paymentsArray.length === 0 && mode === 'invoice') {
         console.warn('No payments found for invoice:', invoice.id, 'This might indicate a query issue.')
       }
       
-      setInvoicePayments(paymentsArray)
+      setInvoicePayments(mode === 'recent' ? paymentsArray.slice(0, 10) : paymentsArray)
     } catch (error) {
       console.error('Error fetching payments:', error)
       alert(`Error loading payments: ${error instanceof Error ? error.message : 'Unknown error'}`)
@@ -895,7 +905,7 @@ p{margin:12pt 0 0}
       // Refresh data
       setShowEditSinglePaymentModal(false)
       if (editingInvoice) {
-        await handleEditPayments(editingInvoice)
+        await handleEditPayments(editingInvoice, paymentListMode)
       }
       if (selectedLease) {
         await handleViewInvoices(selectedLease)
@@ -1208,7 +1218,7 @@ p{margin:12pt 0 0}
 
       // Refresh payments and invoices
       if (editingInvoice) {
-        await handleEditPayments(editingInvoice)
+        await handleEditPayments(editingInvoice, paymentListMode)
       }
       if (selectedLease) {
         await handleViewInvoices(selectedLease)
@@ -2826,13 +2836,36 @@ p{margin:12pt 0 0}
 
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-6">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <p className="text-sm text-gray-600">
+                  {paymentListMode === 'recent'
+                    ? 'Last 10 payments for this lease'
+                    : 'Payments for this invoice'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleEditPayments(
+                      editingInvoice,
+                      paymentListMode === 'recent' ? 'invoice' : 'recent',
+                    )
+                  }
+                  className="px-3 py-1.5 text-sm font-medium text-purple-700 bg-white border border-purple-300 rounded-lg hover:bg-purple-50"
+                >
+                  {paymentListMode === 'recent' ? 'This invoice' : 'Last 10'}
+                </button>
+              </div>
               {loadingPayments ? (
                 <div className="flex items-center justify-center py-12">
                   <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
                 </div>
               ) : invoicePayments.length === 0 ? (
                 <div className="text-center py-12">
-                  <p className="text-gray-500">No payments found for this invoice</p>
+                  <p className="text-gray-500">
+                    {paymentListMode === 'recent'
+                      ? 'No payments found for this lease'
+                      : 'No payments found for this invoice'}
+                  </p>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -2913,7 +2946,7 @@ p{margin:12pt 0 0}
             {/* Modal Footer */}
             <div className="bg-gray-50 px-6 py-4 flex justify-between items-center border-t">
               <div className="text-sm text-gray-600">
-                Total Payments: <span className="font-bold">${invoicePayments.reduce((sum, p) => sum + parseFloat(p.amount), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                {paymentListMode === 'recent' ? 'Last 10 total' : 'Total Payments'}: <span className="font-bold">${invoicePayments.reduce((sum, p) => sum + parseFloat(p.amount), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
               </div>
               <button
                 onClick={() => setShowEditPaymentsModal(false)}

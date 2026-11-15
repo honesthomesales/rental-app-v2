@@ -584,11 +584,14 @@ describe("schema, UI, and financial isolation", () => {
 
   it("hides Communication Approvals nav and shows disabled page when flag is off", () => {
     const nav = readSrc("src/components/Navigation.tsx");
-    expect(nav).toContain("communicationsEnabled");
-    expect(nav).toContain("ownerCommunicationsNav");
-    expect(nav).toContain(
+    expect(nav).not.toContain("Communication Approvals");
+    expect(nav).not.toContain("/communication-approvals");
+    const dealsDocs = readSrc("src/app/deals-docs/page.tsx");
+    expect(dealsDocs).toContain("communicationsEnabled");
+    expect(dealsDocs).toContain(
       "Boolean(data.features?.tenantCommunicationsEnabled)",
     );
+    expect(dealsDocs).toContain("Communication Approvals");
 
     const page = readSrc("src/app/communication-approvals/page.tsx");
     expect(page).toContain("Tenant communications are not enabled");

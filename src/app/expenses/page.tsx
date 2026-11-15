@@ -108,7 +108,13 @@ export default function ExpensesPage() {
 
     let filtered = regularExpenses.filter(matchesSearch)
     let filteredOneTime = oneTime.filter(matchesSearch)
-    let filteredMisc = misc.filter(matchesSearch)
+    const now = new Date()
+    const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    const inCurrentMonth = (expense: ExpenseWithProperty) => {
+      const date = expense.last_paid_date || expense.expense_date || ''
+      return date.slice(0, 7) === currentMonthPrefix
+    }
+    let filteredMisc = misc.filter(matchesSearch).filter(inCurrentMonth)
 
     filtered.sort((a, b) => {
       let aValue: any = a[sortField]
@@ -200,7 +206,7 @@ export default function ExpensesPage() {
       setEditingExpense(null)
     } catch (error) {
       console.error('Error saving expense:', error)
-      alert('Failed to save expense. Please try again.')
+      alert(error instanceof Error ? error.message : 'Failed to save expense. Please try again.')
     }
   }
 
@@ -361,11 +367,15 @@ export default function ExpensesPage() {
       (sum, e) => sum + (e.amount_owed || e.amount || 0),
       0,
     )
+    const recurringMonthly = filteredExpenses
+      .filter((e) => !e.is_permanent)
+      .reduce((sum, e) => sum + (e.amount_owed || 0), 0)
     return {
       balanceWithInterest: withInterest,
       balanceZeroInterest: zeroInterest,
       totalBalance: totals.balance,
       totalAmountOwed: totals.amount_owed,
+      recurringMonthly,
       miscIncomeTotal: miscTotal,
     }
   }
@@ -412,8 +422,12 @@ export default function ExpensesPage() {
                   <span className="text-gray-500 block">Total Amount Owed</span>
                   <span className="font-semibold text-gray-900">{formatCurrency(calculateSummaryTotals().totalAmountOwed)}</span>
                 </div>
+                <div className="text-sm sm:border-l sm:border-gray-200 sm:pl-4">
+                  <span className="text-gray-500 block">Total recurring (not permanent)</span>
+                  <span className="font-semibold text-gray-900">{formatCurrency(calculateSummaryTotals().recurringMonthly)}</span>
+                </div>
                 <div className="text-sm col-span-2 sm:col-span-1 sm:border-l sm:border-emerald-200 sm:pl-4 bg-emerald-50/60 rounded-md px-2 py-1 sm:bg-transparent sm:rounded-none sm:px-0 sm:py-0">
-                  <span className="text-emerald-700 block">Misc Income (not an expense)</span>
+                  <span className="text-emerald-700 block">Misc Income (this month)</span>
                   <span className="font-semibold text-emerald-800">{formatCurrency(calculateSummaryTotals().miscIncomeTotal)}</span>
                 </div>
               </div>
@@ -535,7 +549,7 @@ export default function ExpensesPage() {
                     </div>
                   </th>
                   <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                    Actions
+                    Permanent
                   </th>
                 </tr>
               </thead>
@@ -594,8 +608,8 @@ export default function ExpensesPage() {
                     <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900">
                       {formatPercentage(expense.interest_rate)}
                     </td>
-                    <td className="px-4 py-4 whitespace-nowrap text-sm font-medium">
-                      <span className="text-xs text-gray-400">—</span>
+                    <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900">
+                      {expense.is_permanent ? 'Yes' : 'No'}
                     </td>
                   </tr>
                 ))}
@@ -654,13 +668,15 @@ export default function ExpensesPage() {
           </div>
         )}
 
-        {/* Misc Income — shown separately so it is never mistaken for an expense */}
-        {filteredMiscIncome.length > 0 && (
-          <div className="mt-12" data-testid="expenses-misc-income-section">
+        {/* Misc Income — current month only, never mixed into expense totals */}
+        <div className="mt-12" data-testid="expenses-misc-income-section">
             <h2 className="text-2xl font-bold text-emerald-800 mb-2">Misc Income</h2>
             <p className="text-sm text-emerald-700 mb-6">
-              Credited as income on Profit / Dashboard. Not included in expense or debt totals.
+              This month only. Credited as income on Profit / Dashboard. Not included in expense or debt totals.
             </p>
+            {filteredMiscIncome.length === 0 ? (
+              <p className="text-sm text-gray-500">No misc income this month.</p>
+            ) : (
             <div className="bg-emerald-50/40 border border-emerald-100 shadow-sm rounded-lg overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="min-w-full divide-y divide-emerald-100">
@@ -711,8 +727,8 @@ export default function ExpensesPage() {
                 </table>
               </div>
             </div>
+            )}
           </div>
-        )}
 
         {/* One-Time Expenses Section */}
         {filteredOneTimeExpenses.length > 0 && (
@@ -822,7 +838,8 @@ export default function ExpensesPage() {
                 loan_number: formData.get('loan_number') as string || undefined,
                 phone_number: (formData.get('phone_number') as string || '').substring(0, 20), // Truncate to 20 chars
                 balance: parseFloat(formData.get('balance') as string) || 0,
-                interest_rate: parseFloat(formData.get('interest_rate') as string) || 0
+                interest_rate: parseFloat(formData.get('interest_rate') as string) || 0,
+                is_permanent: formData.get('is_permanent') === 'on',
               }
               handleSaveExpense(expenseData)
             }}>
@@ -942,6 +959,15 @@ export default function ExpensesPage() {
                     />
                   </div>
                 </div>
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    name="is_permanent"
+                    defaultChecked={Boolean(editingExpense?.is_permanent)}
+                    className="h-4 w-4 rounded border-gray-300"
+                  />
+                  Permanent monthly expense
+                </label>
                 <div>
                   <label className="block text-sm font-medium text-gray-700">Interest Rate (%)</label>
                   <input

@@ -71,9 +71,17 @@ try {
     const monthsParam = searchParams.get('months')
     const monthCount = monthsParam === '12' ? 12 : 6
     const businessDate = resolveBusinessDate(asOfParam)
-    const reference = asOfParam ? new Date(asOfParam + 'T12:00:00') : new Date()
-
-    const monthKeys = getMonthKeys(reference, monthCount)
+    const [year, month, day] = businessDate.split('-').map(Number)
+    const reference = new Date(year, month - 1, day, 12)
+    // Before the 25th, the current month is still open. The 6- and 12-month
+    // averages use the prior complete months, and the current month is extra.
+    const separateCurrent = day < 25
+    const windowReference = separateCurrent
+      ? new Date(year, month - 2, 1, 12)
+      : reference
+    const windowKeys = getMonthKeys(windowReference, monthCount)
+    const currentKey = monthKeyFromDate(reference)
+    const monthKeys = separateCurrent ? [...windowKeys, currentKey] : windowKeys
     const rangeStart = `${monthKeys[0]}-01`
     const lastMonth = monthKeys[monthKeys.length - 1]
     const [ly, lm] = lastMonth.split('-').map(Number)
@@ -214,7 +222,7 @@ try {
       addToMonth(otherByMonth, e.last_paid_date, Number(e.amount_owed) || 0)
     })
 
-    const months = monthKeys.map((month) => {
+    const buildMonth = (month: string) => {
       const rent = rentByMonth.get(month) || 0
       const misc = miscByMonth.get(month) || 0
       const other = otherByMonth.get(month) || 0
@@ -229,12 +237,16 @@ try {
         potentialProfit: Math.round(potentialProfit * 100) / 100,
         rentCollected: Math.round(rent * 100) / 100,
       }
-    })
+    }
+
+    const months = windowKeys.map(buildMonth)
+    const currentMonthExtra = separateCurrent ? buildMonth(currentKey) : null
 
     return NextResponse.json({
       months,
+      currentMonthExtra,
       monthCount,
-      referenceMonth: monthKeyFromDate(reference),
+      referenceMonth: currentKey,
     })
   } catch (error) {
     console.error('Error in profit monthly-summary API:', error)

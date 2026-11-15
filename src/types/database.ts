@@ -517,6 +517,7 @@ export interface Expense {
   phone_number?: string
   balance: number
   interest_rate: number
+  is_permanent?: boolean
   created_at?: string
   updated_at?: string
 }

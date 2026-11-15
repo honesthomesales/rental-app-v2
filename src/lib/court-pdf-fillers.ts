@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, type PDFFont, type PDFPage } from 'pdf-lib'
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib'
 import type { EjectmentCourtPdfFillData } from '@/types/ejectment-court-pdf'
 import {
   NC_EVICTION_COORDS,
@@ -80,6 +80,39 @@ function markCheckbox(pages: PDFPage[], font: PDFFont, coord: CourtPdfCheckboxCo
   })
 }
 
+/** Printed "[Fill in …]" instructions on SCCA/732. Cover them so the generated form shows the answer, not the instruction. */
+const SC_FILL_IN_COVERS: { page: number; x: number; y: number; w: number; h: number }[] = [
+  { page: 0, x: 79, y: 166, w: 100, h: 12 },
+  { page: 0, x: 226, y: 145, w: 68, h: 12 },
+  { page: 0, x: 70, y: 126, w: 40, h: 12 },
+  { page: 1, x: 70, y: 682, w: 202, h: 12 },
+  { page: 1, x: 128, y: 562, w: 138, h: 12 },
+  { page: 1, x: 106, y: 498, w: 198, h: 12 },
+  { page: 1, x: 266, y: 267, w: 76, h: 12 },
+  { page: 1, x: 406, y: 267, w: 56, h: 12 },
+  { page: 1, x: 70, y: 247, w: 34, h: 12 },
+  { page: 1, x: 173, y: 247, w: 80, h: 12 },
+  { page: 1, x: 207, y: 122, w: 90, h: 12 },
+  { page: 1, x: 354, y: 122, w: 98, h: 12 },
+  { page: 1, x: 502, y: 122, w: 40, h: 12 },
+  { page: 1, x: 70, y: 102, w: 68, h: 12 },
+]
+
+function coverFillInInstructions(pages: PDFPage[]) {
+  for (const box of SC_FILL_IN_COVERS) {
+    const page = pages[box.page]
+    if (!page) continue
+    page.drawRectangle({
+      x: box.x,
+      y: box.y,
+      width: box.w,
+      height: box.h,
+      color: rgb(1, 1, 1),
+      borderWidth: 0,
+    })
+  }
+}
+
 function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const words = text.replace(/\s+/g, ' ').trim().split(' ')
   const lines: string[] = []
@@ -145,6 +178,7 @@ export async function fillSouthCarolinaEjectmentPdf(
   assertNoNoticeContent('South Carolina court form data', data)
   const { pdfDoc, pages, font } = await loadPdfForDrawing('SC', templateBytes)
   const c = SCCA732_COORDS
+  coverFillInInstructions(pages)
 
   drawText(pages, font, c.county, countyWithoutSuffix(data.propertyCounty))
   drawText(pages, font, c.plaintiff, data.plaintiffName)

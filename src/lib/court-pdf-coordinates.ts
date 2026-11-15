@@ -23,7 +23,7 @@ export const SCCA732_COORDS = {
   phone: { page: 0, x: 145, y: 278, size: 9 },
   email: { page: 0, x: 145, y: 235, size: 9 },
   plaintiffName: { page: 0, x: 181, y: 171, size: 9 },
-  propertyAddress: { page: 0, x: 113, y: 131, size: 9, maxWidth: 205 },
+  propertyAddress: { page: 0, x: 231, y: 149, size: 8, maxWidth: 290 },
   tenantNames: { page: 1, x: 272, y: 687, size: 9, maxWidth: 145 },
   leaseCheckbox: { page: 1, x: 110, y: 650, size: 12 },
   nonpaymentCheckbox: { page: 1, x: 110, y: 588, size: 12 },
@@ -39,7 +39,7 @@ export const SCCA732_COORDS = {
     lineHeight: 11,
   },
   swornDay: { page: 1, x: 345, y: 273, size: 9 },
-  swornMonth: { page: 1, x: 103, y: 253, size: 9 },
+  swornMonth: { page: 1, x: 411, y: 271, size: 9 },
   swornYear: { page: 1, x: 252, y: 253, size: 9 },
   plaintiffSignatureName: { page: 1, x: 80, y: 326, size: 9, maxWidth: 270 },
 } as const satisfies Record<string, CourtPdfTextCoord>

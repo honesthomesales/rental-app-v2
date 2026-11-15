@@ -222,14 +222,63 @@ export default function ProfitPage() {
   const renderRollingMonthsView = (monthCount: 6 | 12) => {
     const refMonth =
       rollingMonthReferenceMonth ?? new Date().toISOString().slice(0, 7)
-    const periodLabel = monthCount === 12 ? '12 months' : '6 months'
-    const separateCurrentMonth = new Date().getDate() < 25
-    const skeletonCount = monthCount + (separateCurrentMonth ? 1 : 0)
-    const displayRows = currentMonthExtra
-      ? [currentMonthExtra, ...rollingMonthsSortedDesc]
-      : rollingMonthsSortedDesc
+    const periodTitle = monthCount === 12 ? '12 month average' : '6 month average'
     const gridClass =
       monthCount === 12 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
+
+    const renderMonthCard = (row: RollingMonthRow) => {
+      const curPositive = row.currentProfit >= 0
+      const isCurrentMonth = row.month === refMonth
+      return (
+        <article
+          key={row.month}
+          className="group relative flex flex-col overflow-hidden rounded-lg bg-white/[0.97] p-2 shadow-md shadow-slate-950/15 ring-1 ring-white/70 transition duration-300 hover:-translate-y-0.5 hover:bg-white hover:shadow-lg hover:ring-teal-200/50 sm:p-2.5"
+        >
+          <div
+            className={`absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r ${
+              curPositive
+                ? 'from-emerald-500 via-teal-400 to-cyan-400'
+                : 'from-rose-500 via-orange-400 to-amber-400'
+            }`}
+            aria-hidden
+          />
+
+          <header className="mb-1.5 flex items-start gap-1">
+            {isCurrentMonth ? (
+              <StarIcon
+                className="mt-0.5 h-3 w-3 shrink-0 text-amber-400"
+                aria-label="Current month"
+              />
+            ) : (
+              <span className="inline-block w-3 shrink-0" aria-hidden />
+            )}
+            <span className="min-w-0 text-[10px] font-medium leading-tight text-slate-700 sm:text-[11px]">
+              {formatMonthSpelled(row.month)}
+            </span>
+          </header>
+
+          <div className="flex flex-1 flex-col justify-between gap-1">
+            <p
+              className={`font-mono text-base font-bold tabular-nums leading-tight sm:text-lg ${
+                curPositive ? 'text-green-600' : 'text-rose-600'
+              }`}
+            >
+              {formatCurrency(row.currentProfit)}{' '}
+              <span className="text-xs font-semibold text-cyan-500">
+                ({formatCurrency(row.rentCollected || 0)})
+              </span>
+            </p>
+            <p
+              className={`font-mono text-sm font-semibold tabular-nums leading-tight ${
+                row.potentialProfit >= 0 ? 'text-lime-600' : 'text-rose-600'
+              }`}
+            >
+              {formatCurrency(row.potentialProfit)}
+            </p>
+          </div>
+        </article>
+      )
+    }
 
     return (
     <div className={`mx-auto ${monthCount === 12 ? 'max-w-5xl' : 'max-w-3xl'}`}>
@@ -243,110 +292,66 @@ export default function ProfitPage() {
           aria-hidden
         />
 
-        <div className="relative mb-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-center text-[10px] font-semibold uppercase tracking-[0.12em] sm:text-[11px]">
+        <p className="relative mb-2 text-center text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-300 sm:text-xs">
+          {periodTitle}
+        </p>
+        <div className="relative mb-3 grid grid-cols-3 gap-x-2 gap-y-1 text-center text-[10px] font-semibold uppercase tracking-[0.12em] sm:text-[11px]">
           <div>
             <span className="text-green-400">Current profit</span>
             <p className="mt-0.5 font-mono text-sm normal-case tracking-normal text-green-300">
-              {rollingMonthLoading
-                ? '…'
-                : formatCurrency(rollingMonthAverages.currentProfit)}{' '}
-              <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-green-400/80">
-                avg ({periodLabel})
-              </span>
-              {!rollingMonthLoading && (
-                <span className="ml-1 text-xs font-semibold normal-case tracking-normal text-cyan-300">
-                  avg {formatCurrency(rollingMonthAverages.rentCollected || 0)}
-                </span>
-              )}
+              {rollingMonthLoading ? '…' : formatCurrency(rollingMonthAverages.currentProfit)}
             </p>
           </div>
           <div>
             <span className="text-lime-400">Potential if debt paid</span>
             <p className="mt-0.5 font-mono text-sm normal-case tracking-normal text-lime-300">
-              {rollingMonthLoading
-                ? '…'
-                : formatCurrency(rollingMonthAverages.potentialProfit)}{' '}
-              <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-lime-400/80">
-                avg ({periodLabel})
-              </span>
+              {rollingMonthLoading ? '…' : formatCurrency(rollingMonthAverages.potentialProfit)}
+            </p>
+          </div>
+          <div>
+            <span className="text-cyan-300">Debt paid and Full</span>
+            <p className="mt-0.5 font-mono text-sm normal-case tracking-normal text-cyan-300">
+              {rollingMonthLoading ? '…' : formatCurrency(rollingMonthAverages.rentCollected || 0)}
             </p>
           </div>
         </div>
 
         {rollingMonthLoading ? (
-          <div className={`relative grid ${gridClass} gap-2`}>
-            {[...Array(skeletonCount)].map((_, i) => (
-              <div
-                key={i}
-                className="animate-pulse rounded-lg bg-white/5 p-2 ring-1 ring-white/10"
-              >
-                <div className="mb-2 h-2 w-20 rounded bg-white/10" />
-                <div className="mb-1 h-5 w-16 rounded bg-white/10" />
-                <div className="h-4 w-14 rounded bg-white/5" />
+          <div className="relative">
+            {new Date().getDate() < 25 && (
+              <div className="mb-2 flex justify-center">
+                <div className="h-16 w-40 animate-pulse rounded-lg bg-white/5 ring-1 ring-white/10" />
               </div>
-            ))}
+            )}
+            <div className={`grid ${gridClass} gap-2`}>
+              {[...Array(monthCount)].map((_, i) => (
+                <div
+                  key={i}
+                  className="animate-pulse rounded-lg bg-white/5 p-2 ring-1 ring-white/10"
+                >
+                  <div className="mb-2 h-2 w-20 rounded bg-white/10" />
+                  <div className="mb-1 h-5 w-16 rounded bg-white/10" />
+                  <div className="h-4 w-14 rounded bg-white/5" />
+                </div>
+              ))}
+            </div>
           </div>
-        ) : displayRows.length === 0 ? (
+        ) : rollingMonthsSortedDesc.length === 0 ? (
           <p className="relative py-10 text-center text-sm text-slate-400">
             Could not load monthly summary. Try again or refresh the page.
           </p>
         ) : (
-          <div className={`relative grid ${gridClass} gap-2`}>
-            {displayRows.map((row) => {
-              const curPositive = row.currentProfit >= 0
-              const isCurrentMonth = row.month === refMonth
-              const isExtra = currentMonthExtra?.month === row.month
-              return (
-                <article
-                  key={row.month}
-                  className="group relative flex flex-col overflow-hidden rounded-lg bg-white/[0.97] p-2 shadow-md shadow-slate-950/15 ring-1 ring-white/70 transition duration-300 hover:-translate-y-0.5 hover:bg-white hover:shadow-lg hover:ring-teal-200/50 sm:p-2.5"
-                >
-                  <div
-                    className={`absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r ${
-                      curPositive
-                        ? 'from-emerald-500 via-teal-400 to-cyan-400'
-                        : 'from-rose-500 via-orange-400 to-amber-400'
-                    }`}
-                    aria-hidden
-                  />
-
-                  <header className="mb-1.5 flex items-start gap-1">
-                    {isCurrentMonth ? (
-                      <StarIcon
-                        className="mt-0.5 h-3 w-3 shrink-0 text-amber-400"
-                        aria-label="Current month"
-                      />
-                    ) : (
-                      <span className="inline-block w-3 shrink-0" aria-hidden />
-                    )}
-                    <span className="min-w-0 text-[10px] font-medium leading-tight text-slate-700 sm:text-[11px]">
-                      {formatMonthSpelled(row.month)}
-                      {isExtra ? ' · current' : ''}
-                    </span>
-                  </header>
-
-                  <div className="flex flex-1 flex-col justify-between gap-1">
-                    <p
-                      className={`font-mono text-base font-bold tabular-nums leading-tight sm:text-lg ${
-                        curPositive ? 'text-green-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {formatCurrency(row.currentProfit)}{' '}
-                      <span className="text-xs font-semibold text-cyan-500">
-                        ({formatCurrency(row.rentCollected || 0)})
-                      </span>
-                    </p>
-                    <p
-                      className={`font-mono text-sm font-semibold tabular-nums leading-tight ${
-                        row.potentialProfit >= 0 ? 'text-lime-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {formatCurrency(row.potentialProfit)}
-                    </p>
-                  </div>
-                </article>
-              )
-            })}
+          <div className="relative">
+            {currentMonthExtra && (
+              <div className="mb-2 flex justify-center">
+                <div className={monthCount === 12 ? 'w-full max-w-xs sm:w-1/3' : 'w-full max-w-xs sm:w-1/2'}>
+                  {renderMonthCard(currentMonthExtra)}
+                </div>
+              </div>
+            )}
+            <div className={`grid ${gridClass} gap-2`}>
+              {rollingMonthsSortedDesc.map((row) => renderMonthCard(row))}
+            </div>
           </div>
         )}
       </div>

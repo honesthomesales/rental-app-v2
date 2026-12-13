@@ -2,7 +2,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { fullCorners, renderScan, autoCorners, type Corners, type Filter } from '@/lib/scanner/image';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { createOcr,recognizeCanvas,addSearchLayer,suggestTitle } from '@/lib/scanner/ocr';
+import type { Worker } from 'tesseract.js';
+import { CloudLibrary } from '@/components/scanner/CloudLibrary';
 import { ScannerTools } from '@/components/scanner/ScannerTools';
 import { saveLocalDocument } from '@/lib/scanner/local-library';
 
@@ -10,11 +13,14 @@ type ScanPage = {id:string; source:string; corners:Corners; filter:Filter; rotat
 const filters: {value:Filter;label:string}[]=[{value:'magic',label:'Auto Magic'},{value:'original',label:'Original color'},{value:'color',label:'Enhanced color'},{value:'gray',label:'Grayscale'},{value:'bw',label:'Black & white'}];
 function save(blob:Blob,name:string){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 export default function ScannerPage(){
-  const {status,email}=useAuth();
-  return status==='authenticated'&&email?<ScannerWorkspace key={email} owner={email}/>:<div className="p-6">{status==='loading'?'Checking session…':'Sign in to use Scanner.'}</div>;
+  const {status,email,role}=useAuth();
+  return status==='authenticated'&&email?<ScannerWorkspace key={email} owner={email} cloudEnabled={role==='owner'}/>:<div className="p-6">{status==='loading'?'Checking session…':'Sign in to use Scanner.'}</div>;
 }
-function ScannerWorkspace({owner}:{owner:string}){
+function ScannerWorkspace({owner,cloudEnabled}:{owner:string;cloudEnabled:boolean}){
   const [revision,setRevision]=useState(0);
+  const [searchable,setSearchable]=useState(false);
+  const [ocrText,setOcrText]=useState('');
+  const [progress,setProgress]=useState('');
   const [notice,setNotice]=useState('');
   const [prepared,setPrepared]=useState<File|null>(null);
   const [pages,setPages]=useState<ScanPage[]>([]);
@@ -44,29 +50,35 @@ function ScannerWorkspace({owner}:{owner:string}){
   function patch(change:Partial<ScanPage>){setPrepared(null);setNotice('');setPages(p=>p.map(v=>v.id===selected?{...v,...change}:v));}
   function remove(){if(!active)return;setPrepared(null);setNotice('');const rest=pages.filter(p=>p.id!==selected);URL.revokeObjectURL(active.source);urls.current.delete(active.source);setPages(rest);setSelected(rest[0]?.id||'');}
   async function exportFile(kind:'pdf'|'jpg'|'share'|'original'|'library'){
-    setBusy(true);setError('');
+    setBusy(true);setError('');setProgress('');
+    let worker:Worker|undefined;
     try{
       const safe=name.trim().replace(/[\\/:*?"<>|]/g,'-')||'Scan';
       if(kind==='original'&&active){const blob=await (await fetch(active.source)).blob();const ext=blob.type==='image/png'?'png':blob.type==='image/webp'?'webp':blob.type==='image/heic'?'heic':'jpg';save(blob,safe+'-original.'+ext);return;}
       if(kind==='jpg'&&active){const canvas=await renderScan(active.source,active.corners,active.filter,active.rotation);const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('JPEG export failed')),'image/jpeg',quality));save(blob,safe+'.jpg');return;}
       const doc=await PDFDocument.create();
+      const recognized:string[]=[];const font=searchable?await doc.embedFont(StandardFonts.Helvetica):null;
+      if(searchable)worker=await createOcr(setProgress);
       for(const p of pages){
         const c=await renderScan(p.source,p.corners,p.filter,p.rotation);
         const img=await doc.embedJpg(c.toDataURL('image/jpeg',quality));
         const size:[number,number]=paper==='letter'?[612,792]:paper==='legal'?[612,1008]:paper==='a4'?[595.28,841.89]:[c.width*.48,c.height*.48];
         if(c.width>c.height&&paper!=='original')size.reverse();
         const page=doc.addPage(size);const ratio=Math.min(size[0]/img.width,size[1]/img.height);
-        page.drawImage(img,{x:(size[0]-img.width*ratio)/2,y:(size[1]-img.height*ratio)/2,width:img.width*ratio,height:img.height*ratio});
+        const x=(size[0]-img.width*ratio)/2,y=(size[1]-img.height*ratio)/2,w=img.width*ratio,h=img.height*ratio;
+        page.drawImage(img,{x,y,width:w,height:h});
+        if(worker&&font){setProgress('Recognizing page '+doc.getPageCount()+' of '+pages.length);const result=await recognizeCanvas(worker,c);recognized.push(result.text);addSearchLayer(page,font,result,x,y,w,h);}
       }
+      const text=recognized.join('\n\n');if(searchable)setOcrText(text);
       const bytes=await doc.save();const blob=new Blob([new Uint8Array(bytes).buffer],{type:'application/pdf'});
-      if(kind==='library'){const originals=await Promise.all(pages.map(async p=>(await fetch(p.source)).blob()));await saveLocalDocument(owner,safe+'.pdf',blob,originals);setRevision(n=>n+1);setNotice('Saved PDF and original photos on this device.');}
+      if(kind==='library'){const originals=await Promise.all(pages.map(async p=>(await fetch(p.source)).blob()));await saveLocalDocument(owner,safe+'.pdf',blob,originals,text);setRevision(n=>n+1);setNotice('Saved PDF and original photos on this device.');}
       else if(kind==='share'){setPrepared(new File([blob],safe+'.pdf',{type:'application/pdf'}));setNotice('PDF ready. Tap Share prepared PDF.');}
       else save(blob,safe+'.pdf');
-    }catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error?e.message:String(e));}finally{if(worker)await worker.terminate().catch(()=>{});setBusy(false);setProgress('');}
   }
   const button='min-h-11 rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm font-semibold disabled:opacity-40';
   return <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
-    <header><p className="text-xs font-semibold uppercase tracking-widest text-blue-700">Honest Home Sales · mobile scanner</p><h1 className="text-3xl font-bold">Document Scanner</h1><p className="text-sm text-gray-600">Local scanning and PDF export. Nothing is uploaded to rental records. Save to the device library or export before leaving this screen.</p></header>
+    <header><p className="text-xs font-semibold uppercase tracking-widest text-blue-700">Honest Home Sales · mobile scanner</p><h1 className="text-3xl font-bold">Document Scanner</h1><p className="text-sm text-gray-600">Local scanning and PDF export. Save locally, create searchable PDFs, then optionally sync to your private cloud. Rental financial records are never changed.</p></header>
     <div className="flex flex-wrap gap-3"><label className={button+' cursor-pointer'}>Take photo<input className="sr-only" type="file" accept="image/*" capture="environment" disabled={busy} onChange={e=>{void add(e.target.files);e.target.value='';}}/></label><label className={button+' cursor-pointer'}>Import images<input className="sr-only" type="file" accept="image/*" multiple disabled={busy} onChange={e=>{add(e.target.files);e.target.value='';}}/></label></div>
     {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
     {pages.length>0&&<><div className="flex flex-wrap gap-2">{pages.map((p,i)=><button key={p.id} disabled={busy} className={button+(p.id===selected?' ring-2 ring-blue-600':'')} onClick={()=>setSelected(p.id)}>Page {i+1}</button>)}</div>
@@ -75,7 +87,8 @@ function ScannerWorkspace({owner}:{owner:string}){
       <button className={button} disabled={busy} onClick={()=>patch({corners:fullCorners.map(p=>({...p})) as Corners})}>Reset crop</button> <button className={button} disabled={busy} onClick={async()=>{setBusy(true);try{const c=await autoCorners(active.source);if(c)patch({corners:c});else setError('No reliable paper edges found. Adjust corners manually.');}catch(e){setError(String(e));}finally{setBusy(false);}}}>Auto crop</button></section>
       <section className="space-y-3 rounded-xl border bg-white p-3"><h2 className="font-semibold">Processed preview</h2>{preview?<img src={preview} alt="Processed scan" className="max-h-[520px] w-full object-contain"/>:<p>Processing preview…</p>}<div className="flex flex-wrap gap-2">{filters.map(f=><button key={f.value} disabled={busy} className={button+(active.filter===f.value?' ring-2 ring-blue-600':'')} onClick={()=>patch({filter:f.value})}>{f.label}</button>)}</div><div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={()=>patch({rotation:(active.rotation+90)%360})}>Rotate 90°</button><button className={button} disabled={busy} onClick={remove}>Delete page</button></div></section>
     </div>}
-    <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-semibold">Export {pages.length} page(s)</h2><label className="block text-sm">Document name<input className="mt-1 block w-full rounded border p-2" value={name} disabled={busy} onChange={e=>{setPrepared(null);setName(e.target.value);}}/></label><div className="flex flex-wrap gap-4"><label className="text-sm">Paper size<select className="ml-2 rounded border p-2" value={paper} disabled={busy} onChange={e=>{setPrepared(null);setPaper(e.target.value);}}><option value="original">Original</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="a4">A4</option></select></label><label className="text-sm">Quality<select className="ml-2 rounded border p-2" value={quality} disabled={busy} onChange={e=>{setPrepared(null);setQuality(Number(e.target.value));}}><option value=".6">Small</option><option value=".85">Standard</option><option value=".95">High</option></select></label></div><div className="flex flex-wrap gap-2"><button className="rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-40" disabled={busy} onClick={()=>void exportFile('pdf')}>Download PDF</button><button className={button} disabled={busy} onClick={()=>void exportFile('share')}>Prepare PDF to share</button><button className={button} disabled={busy} onClick={()=>void exportFile('library')}>Save to device library</button><button className={button} disabled={busy} onClick={()=>void exportFile('jpg')}>Download page JPG</button><button className={button} disabled={busy} onClick={()=>void exportFile('original')}>Download original</button></div>{busy&&<p role="status">Preparing document…</p>}{notice&&<p role="status" className="text-sm text-blue-800">{notice}</p>}{prepared&&<button className={button} onClick={async()=>{try{if(navigator.canShare?.({files:[prepared]}))await navigator.share({files:[prepared],title:prepared.name});else save(prepared,prepared.name);}catch(e){if(!(e instanceof DOMException&&e.name==='AbortError'))setError('Sharing unavailable. Download instead.');}}}>Share prepared PDF</button>}</section></>}
+    <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-semibold">Export {pages.length} page(s)</h2><label className="block text-sm">Document name<input className="mt-1 block w-full rounded border p-2" value={name} disabled={busy} onChange={e=>{setPrepared(null);setName(e.target.value);}}/></label><div className="flex flex-wrap gap-4"><label className="text-sm">Paper size<select className="ml-2 rounded border p-2" value={paper} disabled={busy} onChange={e=>{setPrepared(null);setPaper(e.target.value);}}><option value="original">Original</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="a4">A4</option></select></label><label className="text-sm">Quality<select className="ml-2 rounded border p-2" value={quality} disabled={busy} onChange={e=>{setPrepared(null);setQuality(Number(e.target.value));}}><option value=".6">Small</option><option value=".85">Standard</option><option value=".95">High</option></select></label></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={searchable} disabled={busy} onChange={e=>{setPrepared(null);setSearchable(e.target.checked);}}/>Recognize text and make PDF searchable (English)</label><div className="flex flex-wrap gap-2"><button className="rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-40" disabled={busy} onClick={()=>void exportFile('pdf')}>Download PDF</button><button className={button} disabled={busy} onClick={()=>void exportFile('share')}>Prepare PDF to share</button><button className={button} disabled={busy} onClick={()=>void exportFile('library')}>Save to device library</button><button className={button} disabled={busy} onClick={()=>void exportFile('jpg')}>Download page JPG</button><button className={button} disabled={busy} onClick={()=>void exportFile('original')}>Download original</button></div>{busy&&<p role="status">{progress||'Preparing document…'}</p>}{ocrText&&<details><summary className="font-semibold">Recognized text</summary><textarea className="w-full rounded border p-2" readOnly rows={5} value={ocrText}/><div className="flex flex-wrap gap-2"><button className={button} onClick={()=>{setName(suggestTitle(ocrText,'Scan'));setPrepared(null);}}>Suggest document name</button><button className={button} onClick={()=>void navigator.clipboard.writeText(ocrText).catch(()=>setError('Select and copy the text manually.'))}>Copy text</button></div></details>}{notice&&<p role="status" className="text-sm text-blue-800">{notice}</p>}{prepared&&<button className={button} onClick={async()=>{try{if(navigator.canShare?.({files:[prepared]}))await navigator.share({files:[prepared],title:prepared.name});else save(prepared,prepared.name);}catch(e){if(!(e instanceof DOMException&&e.name==='AbortError'))setError('Sharing unavailable. Download instead.');}}}>Share prepared PDF</button>}</section></>}
     <ScannerTools owner={owner} revision={revision}/>
+    {cloudEnabled&&<CloudLibrary owner={owner} revision={revision}/>}
   </div>;
 }

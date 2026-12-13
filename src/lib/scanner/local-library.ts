@@ -1,14 +1,14 @@
-export type LocalDocument={owner:string;id:string;name:string;created:string;pdf:Blob;originals:Blob[]};
+export type LocalDocument={owner:string;id:string;name:string;created:string;pdf:Blob;originals:Blob[];ocrText?:string};
 function open():Promise<IDBDatabase>{return new Promise((resolve,reject)=>{
   const request=indexedDB.open('hhs-scanner-local-v1',1);
   request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('documents')){const store=db.createObjectStore('documents',{keyPath:['owner','id']});store.createIndex('owner','owner');}};
   request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('Device library unavailable.'));
 });}
-export async function saveLocalDocument(owner:string,name:string,pdf:Blob,originals:Blob[]=[]):Promise<void>{
+export async function saveLocalDocument(owner:string,name:string,pdf:Blob,originals:Blob[]=[],ocrText=''):Promise<void>{
   if(!owner)throw new Error('Sign in again before saving.');
   const db=await open();try{await new Promise<void>((resolve,reject)=>{
     const tx=db.transaction('documents','readwrite');tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error||new Error('Unable to save.'));tx.onabort=()=>reject(tx.error||new Error('Save cancelled.'));
-    tx.objectStore('documents').add({owner,id:crypto.randomUUID(),name,created:new Date().toISOString(),pdf,originals} satisfies LocalDocument);
+    tx.objectStore('documents').add({owner,id:crypto.randomUUID(),name,created:new Date().toISOString(),pdf,originals,ocrText} satisfies LocalDocument);
   });}finally{db.close();}
 }
 export async function listLocalDocuments(owner:string):Promise<LocalDocument[]>{

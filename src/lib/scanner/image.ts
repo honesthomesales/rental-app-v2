@@ -424,12 +424,96 @@ export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corn
   return contour&&plausiblePaper(contour,w,h)?contour:traceCenteredPaper(data,w,h);
 }
 
+// Seeded color segmentation; central paper is locally homogeneous even in shadow.
+export function segmentPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
+ if(w<32||h<32)return null;
+ const n=w*h,med=(a:number[])=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
+ const refs:number[][]=[[],[],[]];
+ for(let y=Math.floor(h*.40);y<h*.65;y++)for(let x=Math.floor(w*.40);x<w*.60;x++)for(let k=0;k<3;k++)refs[k].push(data[(y*w+x)*4+k]);
+ const ref=refs.map(med),diff=new Float32Array(n);
+ for(let i=0;i<n;i++)diff[i]=Math.sqrt(((data[i*4]-ref[0])**2+(data[i*4+1]-ref[1])**2+(data[i*4+2]-ref[2])**2)/3);
+ type S={u:number;v:number};
+ function fit(points:S[],degree:number){
+  if(points.length<6)return null;const size=degree+1;
+  function solve(p:S[]){const m=Array.from({length:size},()=>Array(size+1).fill(0) as number[]);for(const {u,v} of p){const a=[1,u,u*u];for(let i=0;i<size;i++){for(let j=0;j<size;j++)m[i][j]+=a[i]*a[j];m[i][size]+=a[i]*v;}}
+   for(let i=0;i<size;i++){let r=i;for(let j=i+1;j<size;j++)if(Math.abs(m[j][i])>Math.abs(m[r][i]))r=j;[m[i],m[r]]=[m[r],m[i]];const q=m[i][i];if(Math.abs(q)<1e-9)return null;for(let j=i;j<=size;j++)m[i][j]/=q;for(let k=0;k<size;k++)if(k!==i){const f=m[k][i];for(let j=i;j<=size;j++)m[k][j]-=f*m[i][j];}}return m.map(r=>r[size]);}
+  let c=solve(points);if(!c)return null;
+  const ev=(u:number)=>c![0]+c![1]*u+(c![2]||0)*u*u;
+  const err=points.map(p=>Math.abs(p.v-ev(p.u))),tol=Math.max(.012,med(err)*2.8);
+  const inliers=points.filter(p=>Math.abs(p.v-ev(p.u))<=tol);if(inliers.length<points.length*.68)return null;
+  c=solve(inliers);if(!c)return null;
+  if(inliers.reduce((s,p)=>s+Math.abs(p.v-ev(p.u)),0)/inliers.length>.023)return null;
+  return c;
+ }
+ const ev=(c:number[],u:number)=>c[0]+c[1]*u+(c[2]||0)*u*u;
+ let best:Corners|null=null,bestScore=-Infinity;
+ for(const threshold of [20,30,40,50]){
+  const mask=new Uint8Array(n),dilated=new Uint8Array(n),closed=new Uint8Array(n),seen=new Uint8Array(n),queue=new Int32Array(n);
+  for(let i=0;i<n;i++)mask[i]=diff[i]<threshold?1:0;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let yes=0;for(let yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1)&&!yes;yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++)if(mask[yy*w+xx]){yes=1;break;}dilated[y*w+x]=yes;}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let yes=1;for(let yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1)&&yes;yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++)if(!dilated[yy*w+xx]){yes=0;break;}closed[y*w+x]=yes;}
+  for(let seed=0;seed<n;seed++){
+   if(seen[seed]||!closed[seed])continue;let head=0,tail=1,central=0,x0=w,x1=0,y0=h,y1=0;queue[0]=seed;seen[seed]=1;
+   while(head<tail){const i=queue[head++],x=i%w,y=(i/w)|0;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);if(x>w*.40&&x<w*.60&&y>h*.42&&y<h*.63)central++;
+    for(const j of [x?i-1:-1,x<w-1?i+1:-1,y?i-w:-1,y<h-1?i+w:-1])if(j>=0&&!seen[j]&&closed[j]){seen[j]=1;queue[tail++]=j;}}
+   if(tail<n*.13||tail>n*.94||central<n*.025||x1-x0<w*.30||y1-y0<h*.30||tail/((x1-x0+1)*(y1-y0+1))<.64)continue;
+   const l=new Int32Array(h).fill(w),r=new Int32Array(h).fill(-1),t=new Int32Array(w).fill(h),b=new Int32Array(w).fill(-1);
+   for(let i=0;i<tail;i++){const q=queue[i],x=q%w,y=(q/w)|0;l[y]=Math.min(l[y],x);r[y]=Math.max(r[y],x);t[x]=Math.min(t[x],y);b[x]=Math.max(b[x],y);}
+   const L:S[]=[],R:S[]=[],T:S[]=[],B:S[]=[];
+   for(let y=Math.ceil(y0+(y1-y0)*.20);y<=y1-(y1-y0)*.20;y++){if(r[y]-l[y]<(x1-x0)*.52)continue;L.push({u:y/(h-1),v:l[y]/(w-1)});R.push({u:y/(h-1),v:r[y]/(w-1)});}
+   for(let x=Math.ceil(x0+(x1-x0)*.20);x<=x1-(x1-x0)*.20;x++){if(b[x]-t[x]<(y1-y0)*.52)continue;T.push({u:x/(w-1),v:t[x]/(h-1)});B.push({u:x/(w-1),v:b[x]/(h-1)});}
+   const lc=fit(L,1),rc=fit(R,1);if(!lc||!rc)continue;
+   // Refine horizontal boundaries by contrast rather than absolute paper color.
+   function horizontal(bottom:boolean,fallback:S[]){
+    const edge=bottom?y1:y0,yr=edge/(h-1),xl=ev(lc!,yr),xr=ev(rc!,yr),rays:S[]=[];
+    for(let j=0;j<25;j++){
+     const u=xl+(xr-xl)*(.06+.88*j/24),x=Math.round(u*(w-1));if(x<2||x>w-3)continue;
+     let score=0,best=0;
+     for(let y=Math.max(4,edge-Math.round(h*.10));y<=Math.min(h-5,edge+Math.round(h*.10));y++){
+      let delta=0,d2=0;for(let k=0;k<3;k++){let a=0,b=0;for(let dx=-1;dx<=1;dx++)for(let dy=1;dy<=3;dy++){a+=data[((y+(bottom?-dy:dy))*w+x+dx)*4+k];b+=data[((y+(bottom?dy:-dy))*w+x+dx)*4+k];}const d=(a-b)/9;delta+=d;d2+=d*d;}
+      const strength=Math.sqrt(d2/3)-Math.abs(y-edge)*.33;
+      if(delta>9&&strength>score){score=strength;best=y;}
+     }
+     if(score>9)rays.push({u,v:best/(h-1)});
+    }
+    if(rays.length>=16){const ends=rays.filter((_,i)=>i<Math.ceil(rays.length*.25)||i>=Math.floor(rays.length*.75));const line=fit(ends,1);if(line)return line;}
+    return fit(fallback,2);
+   }
+   const tc=horizontal(false,T),bc=horizontal(true,B);if(!tc||!bc)continue;
+   function corner(right:boolean,bottom:boolean){let x=(right?x1:x0)/(w-1),y=(bottom?y1:y0)/(h-1);for(let k=0;k<5;k++){y=ev(bottom?bc!:tc!,x);x=ev(right?rc!:lc!,y);}return{x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y))};}
+   const c=[corner(false,false),corner(true,false),corner(true,true),corner(false,true)] as Corners;
+   const area=Math.abs(c.reduce((s,p,i)=>s+p.x*c[(i+1)%4].y-p.y*c[(i+1)%4].x,0))/2;
+   if(area<.14||area>.96||tail/(n*area)<.64||tail/(n*area)>1.15)continue;
+   const lengths=c.map((p,i)=>Math.hypot((p.x-c[(i+1)%4].x)*w,(p.y-c[(i+1)%4].y)*h));
+   if(Math.min(lengths[0],lengths[2])/Math.max(lengths[0],lengths[2])<.55||Math.min(lengths[1],lengths[3])/Math.max(lengths[1],lengths[3])<.55)continue;
+   if(c.some((p,i)=>{const q=c[(i+1)%4],s=c[(i+2)%4];return (q.x-p.x)*(s.y-q.y)-(q.y-p.y)*(s.x-q.x)<.015;}))continue;
+   const sample=(x:number,y:number)=>{const ix=Math.max(0,Math.min(w-1,Math.round(x))),iy=Math.max(0,Math.min(h-1,Math.round(y)));return (iy*w+ix)*4;};
+   const sideScores:number[]=[];
+   for(let side=0;side<4;side++){let hits=0,valid=0;for(let j=1;j<=19;j++){const u=j/20,a=c[side],b=c[(side+1)%4],px=a.x+(b.x-a.x)*u,py=a.y+(b.y-a.y)*u;const horizontal=side===0||side===2;const x=horizontal?px:ev(side===1?rc:lc,py),y=horizontal?ev(side===0?tc:bc,px):py;const xx=x*(w-1),yy=y*(h-1);if(xx<3||yy<3||xx>w-4||yy>h-4)continue;valid++;const dx=horizontal?0:side===1?-3:3,dy=horizontal?(side===0?3:-3):0,inside=sample(xx+dx,yy+dy),outside=sample(xx-dx,yy-dy);let d=0;for(let k=0;k<3;k++)d+=(data[inside+k]-data[outside+k])**2;if(Math.sqrt(d/3)>11)hits++;else if(horizontal){for(let q=-Math.round(h*.035);q<=Math.round(h*.035);q+=2){const a=sample(xx,yy+q+dy),b=sample(xx,yy+q-dy);let v=0;for(let k=0;k<3;k++)v+=(data[a+k]-data[b+k])**2;if(Math.sqrt(v/3)>16){hits++;break;}}}}sideScores.push(valid<5?.65:hits/valid);}
+   if(Math.min(...sideScores)<.26||sideScores.reduce((s,v)=>s+v,0)/4<.50)continue;
+   const score=sideScores.reduce((s,v)=>s+v,0)/4+Math.min(...sideScores)*.35+Math.min(1,tail/(n*area))*.25+Math.sqrt(area)*.08-threshold*.0015;
+   if(score>bestScore){best=c;bestScore=score;}
+  }
+ }
+ return best;
+}
+
 export function detectFrame(source:CanvasImageSource,width:number,height:number,canvas:HTMLCanvasElement,maxSide=280):Corners|null{
   if(!width||!height)return null;
   const scale=Math.min(1,maxSide/Math.max(width,height)),w=Math.max(16,Math.round(width*scale)),h=Math.max(16,Math.round(height*scale));
   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
   const ctx=canvas.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(source,0,0,w,h);
   const pixels=ctx.getImageData(0,0,w,h).data;
+  // Run at a bounded resolution for consistent live and still-photo detection.
+  const limit=maxSide>=280?240:192,ss=Math.min(1,limit/Math.max(w,h));
+  let maskPixels=pixels,mw=w,mh=h;
+  if(ss<1){mw=Math.max(32,Math.round(w*ss));mh=Math.max(32,Math.round(h*ss));const c=document.createElement('canvas');c.width=mw;c.height=mh;const cx=c.getContext('2d',{willReadFrequently:true})!;cx.drawImage(canvas,0,0,mw,mh);maskPixels=cx.getImageData(0,0,mw,mh).data;}
+  const page=segmentPaper(maskPixels,mw,mh);
+  if(page&&validCorners(page)){
+   // Preserve edge ink with a narrow outward margin; the curved-edge pass trims it.
+   const center={x:page.reduce((s,p)=>s+p.x,0)/4,y:page.reduce((s,p)=>s+p.y,0)/4};
+   return page.map(p=>({x:Math.max(0,Math.min(1,center.x+(p.x-center.x)*1.025)),y:Math.max(0,Math.min(1,center.y+(p.y-center.y)*1.025))})) as Corners;
+  }
   if(maxSide>=280){const traced=traceCenteredPaper(pixels,w,h);if(traced)return traced;}
   return detectBrightPaper(pixels,w,h);
 }

@@ -1,20 +1,25 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {blankMeta,categories,extractFields,matchCatalog,scannerApi,syncDocument,type Catalog,type CloudMeta} from '@/lib/scanner/cloud';
-import {listLocalDocuments,type LocalDocument} from '@/lib/scanner/local-library';
+import {listLocalDocuments,listQueue,queueUpload,type QueueItem,type LocalDocument} from '@/lib/scanner/local-library';
 const button='min-h-11 rounded-lg border bg-white px-4 py-2 text-sm font-semibold disabled:opacity-40';
 const field='w-full rounded border bg-white p-3 text-base';
 export function CloudLibrary({owner,revision}:{owner:string;revision:number}){
  const [catalog,setCatalog]=useState<Catalog|null>(null),[local,setLocal]=useState<LocalDocument[]>([]),[selected,setSelected]=useState(''),[meta,setMeta]=useState<CloudMeta>(blankMeta()),[search,setSearch]=useState(''),[folder,setFolder]=useState(''),[propertyFilter,setPropertyFilter]=useState(''),[categoryFilter,setCategoryFilter]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+ const syncLock=useRef(false);
+ const [pending,setPending]=useState<QueueItem[]>([]);
  async function refresh(){setCatalog(await scannerApi<Catalog>());}
  useEffect(()=>{let alive=true;scannerApi<Catalog>().then(c=>{if(alive)setCatalog(c);}).catch(e=>{if(alive)setMessage(e.message);});return()=>{alive=false;};},[owner]);
  useEffect(()=>{let alive=true;listLocalDocuments(owner).then(d=>{if(alive)setLocal(d);}).catch(()=>{});return()=>{alive=false;};},[owner,revision]);
+ async function refreshLocal(){setLocal(await listLocalDocuments(owner));setPending((await listQueue(owner)).filter(q=>q.state==='queued'));}
+ async function flush(){if(syncLock.current||!navigator.onLine)return;syncLock.current=true;setBusy(true);try{const docs=await listLocalDocuments(owner);for(const item of (await listQueue(owner)).filter(q=>q.state==='queued')){const doc=docs.find(d=>d.id===item.id);if(!doc)continue;await syncDocument(item.meta,doc.pdf,doc.originals,setMessage);await queueUpload({...item,state:'synced'});}await refreshLocal();await refresh();setMessage('Cloud queue synchronized.');}catch(e){setMessage('Sync pending: '+(e instanceof Error?e.message:String(e)));await refreshLocal().catch(()=>{});}finally{syncLock.current=false;setBusy(false);}}
+ useEffect(()=>{const online=()=>{void flush();};window.addEventListener('online',online);void listQueue(owner).then(q=>{setPending(q.filter(i=>i.state==='queued'));if(q.some(i=>i.state==='queued'))void flush();}).catch(()=>{});return()=>window.removeEventListener('online',online);},[owner]);
  function choose(id:string){setSelected(id);const d=local.find(d=>d.id===id);setMeta({...blankMeta(d?.name.replace(/\.pdf$/i,'')||''),ocr_text:d?.ocrText||''});}
  function patch(p:Partial<CloudMeta>){setMeta(m=>({...m,...p}));}
  async function upload(){
   const d=local.find(d=>d.id===selected);if(!d)return;
-  setBusy(true);setMessage('Preparing cloud backup…');
-  try{const r=await syncDocument(meta,d.pdf,d.originals,setMessage);setMessage('duplicate' in r&&r.duplicate?'Identical PDF already in cloud. No duplicate added.':'Saved to private cloud.');await refresh();}
+  setBusy(true);setMessage('Saving cloud sync request…');
+  try{await queueUpload({owner,id:d.id,meta,state:'queued',created:new Date().toISOString()});await refreshLocal();if(navigator.onLine)await flush();else setMessage('Queued on this device. Will sync when online and Scanner is open.');}
   catch(e){setMessage(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
  }
  async function open(id:string,index:number){setBusy(true);try{const r=await scannerApi<{url:string;name:string}>('?id='+encodeURIComponent(id)+'&file='+index);const a=document.createElement('a');a.href=r.url;a.target='_blank';a.rel='noopener noreferrer';document.body.appendChild(a);a.click();a.remove();}catch(e){setMessage(String(e));}finally{setBusy(false);}}
@@ -24,7 +29,7 @@ export function CloudLibrary({owner,revision}:{owner:string;revision:number}){
  const missing=catalog?.properties.filter(p=>!documents.some(d=>d.property_id===p.id&&d.category==='Insurance'&&(!d.expires_on||d.expires_on>=today)))||[];
  return <section className="rounded-xl border bg-white p-4 space-y-4">
  <header><h2 className="text-xl font-bold">Private cloud library</h2><p className="text-sm text-gray-600">Owner-only. Back up documents to access on your phone and PC. Associations and extracted fields are document metadata only; they never change rent, balances, policies, or expenses.</p></header>
- <button className={button} disabled={busy} onClick={()=>{setBusy(true);refresh().catch(e=>setMessage(String(e))).finally(()=>setBusy(false));}}>Refresh cloud</button>
+ <button className={button} disabled={busy} onClick={()=>{setBusy(true);Promise.all([refresh(),refreshLocal()]).catch(e=>setMessage(String(e))).finally(()=>setBusy(false));}}>Refresh cloud & device lists</button><button className={button} disabled={busy||!pending.length} onClick={()=>void flush()}>Sync queued ({pending.length})</button>
  <fieldset disabled={busy} className="space-y-3 rounded border p-3"><legend className="font-semibold">Save / sync a device document</legend>
  <label className="block text-sm">Device document<select className={field} value={selected} onChange={e=>choose(e.target.value)}><option value="">Select saved PDF</option>{local.map(d=><option key={d.id} value={d.id}>{d.name} · {new Date(d.created).toLocaleDateString()}</option>)}</select></label>
  {selected&&<><label className="block text-sm">Title<input className={field} maxLength={180} value={meta.title} onChange={e=>patch({title:e.target.value})}/></label>
@@ -36,7 +41,7 @@ export function CloudLibrary({owner,revision}:{owner:string;revision:number}){
  <label className="block text-sm">Recognized text (review/edit)<textarea className={field} rows={4} maxLength={200000} value={meta.ocr_text} onChange={e=>patch({ocr_text:e.target.value})}/></label>
  <div className="flex flex-wrap gap-2"><button className={button} onClick={()=>patch({extracted:extractFields(meta.ocr_text,meta.category)})}>Extract category fields</button>{matches?.properties.length===1&&<button className={button} onClick={()=>patch({property_id:matches.properties[0].id,tenant_id:'',lease_id:''})}>Suggested property: {matches.properties[0].address}</button>}{matches?.tenants.length===1&&<button className={button} onClick={()=>patch({tenant_id:matches.tenants[0].id,property_id:matches.tenants[0].property_id||'',lease_id:''})}>Suggested tenant: {matches.tenants[0].full_name}</button>}</div>
  {Object.entries(meta.extracted).map(([key,value])=><label key={key} className="block text-sm">{key} (verify)<input className={field} maxLength={250} value={value} onChange={e=>patch({extracted:{...meta.extracted,[key]:e.target.value}})}/></label>)}
- <button className="min-h-11 rounded bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-40" disabled={!catalog||!meta.title.trim()} onClick={()=>void upload()}>Save to private cloud</button></>}
+ <button className="min-h-11 rounded bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-40" disabled={!meta.title.trim()} onClick={()=>void upload()}>Save / queue private cloud backup</button></>}
  </fieldset>{message&&<p role="status" className="rounded bg-gray-100 p-3 text-sm">{message}</p>}
  <div className="grid gap-2 sm:grid-cols-2"><input className={field} placeholder="Search titles and OCR text" value={search} onChange={e=>setSearch(e.target.value)}/><select className={field} value={folder} onChange={e=>setFolder(e.target.value)}><option value="">All folders</option>{[...new Set(documents.map(d=>d.folder))].sort().map(f=><option key={f}>{f}</option>)}</select><select className={field} value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select><select className={field} value={propertyFilter} onChange={e=>setPropertyFilter(e.target.value)}><option value="">All properties</option>{catalog?.properties.map(p=><option key={p.id} value={p.id}>{p.address}</option>)}</select></div>
  {documents.filter(d=>(!folder||d.folder===folder)&&(!propertyFilter||d.property_id===propertyFilter)&&(!categoryFilter||d.category===categoryFilter)&&[d.title,d.ocr_text,d.folder,d.category].join(' ').toLowerCase().includes(search.toLowerCase())).map(d=><article key={d.id} className="rounded border p-3 space-y-2"><p className="font-semibold break-all">{d.title}</p><p className="text-xs text-gray-600">{d.folder} · {d.category} · {catalog?.properties.find(p=>p.id===d.property_id)?.address||'General'} · {new Date(d.created_at).toLocaleDateString()}</p>{d.expires_on&&<p className="text-sm">Expires: {d.expires_on}</p>}<div className="flex flex-wrap gap-2">{d.files.map((f,i)=><button key={i} className={button} disabled={busy} onClick={()=>void open(d.id,i)}>{i===0?'Open PDF':'Original '+i}</button>)}</div></article>)}

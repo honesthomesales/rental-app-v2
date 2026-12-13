@@ -8,6 +8,8 @@ function isPublicPath(pathname: string): boolean {
     return true;
   }
   if (pathname.startsWith("/_next")) return true;
+  // Only public executable/static scanner assets; no account data is served here.
+  if (pathname.startsWith("/scanner-assets/") || pathname === "/scanner-offline.html" || pathname === "/scanner-offline.mjs") return true;
   if (pathname.startsWith("/icon")) return true;
   if (pathname === "/favicon.ico") return true;
   if (pathname === "/manifest.json") return true;

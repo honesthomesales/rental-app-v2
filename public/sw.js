@@ -1,5 +1,6 @@
 // Service Worker for Rental Management App PWA
 const CACHE_NAME = 'rental-app-v2-2026-10-08-hhs-icon';
+const offlineScannerAssets=['/scanner-offline.html','/scanner-offline.mjs','/scanner-assets/image.mjs','/scanner-assets/pdf-lib.min.js'];
 const urlsToCache = [
   '/',
   '/payments',
@@ -21,7 +22,7 @@ self.addEventListener('install', (event) => {
     caches.open(CACHE_NAME)
       .then((cache) => {
         console.log('Opened cache');
-        return cache.addAll(urlsToCache);
+        return cache.addAll(urlsToCache).then(()=>Promise.allSettled(offlineScannerAssets.map(url=>cache.add(url))));
       })
       .then(() => self.skipWaiting())
   );
@@ -56,6 +57,7 @@ self.addEventListener('fetch', (event) => {
           return fetchResponse;
         })
         .catch(async () => {
+          if(new URL(event.request.url).pathname==='/scanner'){const offline=await caches.match('/scanner-offline.html');if(offline)return offline;}
           return (await caches.match(event.request)) ||
             (await caches.match('/')) ||
             new Response('Offline', { status: 503 });

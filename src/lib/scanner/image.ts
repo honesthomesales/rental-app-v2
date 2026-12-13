@@ -28,6 +28,70 @@ export function validCorners(c: Corners): boolean {
 export async function loadImage(url: string): Promise<HTMLImageElement> {
   const image=new Image(); image.src=url; await image.decode(); return image;
 }
+
+// Trace all four paper edges in the rectified image. A smooth quadratic fit
+// rejects isolated printed marks or folds in the background.
+export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2|3):number[]|null{
+ const horizontal=side<2,depth=horizontal?h:w,span=horizontal?w:h,reverse=side===1||side===3;
+ const limit=Math.floor(depth*.12);if(limit<8)return null;
+ const median=(a:number[])=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
+ const color=(s:number,d:number)=>{
+  const a=Math.max(0,Math.min(span-1,Math.round(s))),b=Math.max(0,Math.min(depth-1,Math.round(d))),z=reverse?depth-1-b:b;
+  return horizontal?(z*w+a)*4:(a*w+z)*4;
+ };
+ const dist=(a:number[],b:number[])=>Math.sqrt(a.reduce((s,v,k)=>s+(v-b[k])**2,0)/3);
+ const points:{u:number;d:number}[]=[];
+ for(let i=0;i<25;i++){
+  const u=.10+.80*i/24,s=u*(span-1),strip:number[][]=[];
+  for(let d=0;d<Math.ceil(depth*.18);d++){
+   const indices=[-2,-1,0,1,2].map(k=>color(s+k,d));strip.push([0,1,2].map(k=>median(indices.map(j=>data[j+k]))));
+  }
+  const average=(from:number,to:number)=>[0,1,2].map(k=>median(strip.slice(from,to).map(v=>v[k])));
+  const ref=average(Math.round(depth*.115),Math.round(depth*.17));
+  let best=0,offset=0;
+  for(let d=2;d<limit;d++){
+   const inside=average(d+2,d+5),outside=average(d-2,d+1),di=dist(inside,ref),diff=dist(outside,ref)-di,g=dist(inside,outside);
+   if(di<24&&diff>12&&g>16&&g+diff>best){best=g+diff;offset=d;}
+  }
+  if(best)points.push({u,d:offset});
+ }
+ if(points.length<15||points[0].u>.28||points[points.length-1].u<.72)return null;
+ function fit(p:typeof points){
+  const m=Array.from({length:3},()=>[0,0,0,0]);
+  for(const {u,d} of p){const v=[1,u,u*u];for(let i=0;i<3;i++){for(let j=0;j<3;j++)m[i][j]+=v[i]*v[j];m[i][3]+=v[i]*d;}}
+  for(let i=0;i<3;i++){let row=i;for(let j=i+1;j<3;j++)if(Math.abs(m[j][i])>Math.abs(m[row][i]))row=j;[m[i],m[row]]=[m[row],m[i]];const divisor=m[i][i];if(Math.abs(divisor)<1e-8)return null;for(let k=i;k<4;k++)m[i][k]/=divisor;for(let j=0;j<3;j++)if(j!==i){const q=m[j][i];for(let k=i;k<4;k++)m[j][k]-=q*m[i][k];}}
+  return m.map(r=>r[3]);
+ }
+ let coeff=fit(points);if(!coeff)return null;
+ const predict=(u:number)=>coeff![0]+coeff![1]*u+coeff![2]*u*u;
+ const inliers=points.filter(p=>Math.abs(p.d-predict(p.u))<Math.max(3,depth*.012));
+ if(inliers.length<15)return null;coeff=fit(inliers);if(!coeff)return null;
+ if(inliers.reduce((s,p)=>s+Math.abs(p.d-predict(p.u)),0)/inliers.length>Math.max(2.5,depth*.009))return null;
+ const curve=Array.from({length:65},(_,i)=>Math.max(0,Math.min(limit,predict(i/64)+.9))/depth);
+ if(Math.max(...curve)>.115)return null;
+ return curve;
+}
+function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
+ const w=out.width,h=out.height,scale=Math.min(1,360/Math.max(w,h)),small=document.createElement('canvas');small.width=Math.max(16,Math.round(w*scale));small.height=Math.max(16,Math.round(h*scale));
+ const sc=small.getContext('2d',{willReadFrequently:true})!;sc.drawImage(out,0,0,small.width,small.height);
+ const sample=sc.getImageData(0,0,small.width,small.height).data;
+ const curves=([0,1,2,3] as const).map(s=>fitPaperEdge(sample,small.width,small.height,s));
+ if(!curves.some(Boolean))return out;
+ const value=(curve:number[]|null,t:number)=>{if(!curve)return 0;const x=Math.max(0,Math.min(64,t*64)),i=Math.floor(x);return curve[i]*(1-(x-i))+curve[Math.min(64,i+1)]*(x-i);};
+ const src=out.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,w,h).data;
+ const result=document.createElement('canvas');result.width=w;result.height=h;const ctx=result.getContext('2d')!,pixels=ctx.createImageData(w,h);
+ const top=Float32Array.from({length:w},(_,x)=>value(curves[0],x/Math.max(1,w-1))),bottom=Float32Array.from({length:w},(_,x)=>value(curves[1],x/Math.max(1,w-1)));
+ const left=Float32Array.from({length:h},(_,y)=>value(curves[2],y/Math.max(1,h-1))),right=Float32Array.from({length:h},(_,y)=>value(curves[3],y/Math.max(1,h-1)));
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1);
+  const sx=(left[y]+u*(1-left[y]-right[y]))*(w-1),sy=(top[x]+v*(1-top[x]-bottom[x]))*(h-1);
+  const ix=Math.floor(sx),iy=Math.floor(sy),jx=Math.min(w-1,ix+1),jy=Math.min(h-1,iy+1),fx=sx-ix,fy=sy-iy,i=(y*w+x)*4;
+  for(let k=0;k<3;k++)pixels.data[i+k]=(src[(iy*w+ix)*4+k]*(1-fx)+src[(iy*w+jx)*4+k]*fx)*(1-fy)+(src[(jy*w+ix)*4+k]*(1-fx)+src[(jy*w+jx)*4+k]*fx)*fy;
+  pixels.data[i+3]=255;
+ }
+ ctx.putImageData(pixels,0,0);return result;
+}
+
 export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
@@ -36,10 +100,10 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   const sc=src.getContext('2d',{willReadFrequently:true})!;sc.drawImage(image,0,0,src.width,src.height);
   const data=sc.getImageData(0,0,src.width,src.height).data;
   const dist=(a:Point,b:Point)=>Math.hypot((a.x-b.x)*src.width,(a.y-b.y)*src.height);
-  const out=document.createElement('canvas');
+  let out=document.createElement('canvas');
   out.width=Math.max(1,Math.round(Math.max(dist(c[0],c[1]),dist(c[3],c[2]))));
   out.height=Math.max(1,Math.round(Math.max(dist(c[0],c[3]),dist(c[1],c[2]))));
-  const oc=out.getContext('2d')!;const pixels=oc.createImageData(out.width,out.height);
+  let oc=out.getContext('2d',{willReadFrequently:true})!;let pixels=oc.createImageData(out.width,out.height);
   const clamp=(n:number)=>Math.min(255,Math.max(0,n));
   const map=projector(c);
   for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
@@ -54,28 +118,34 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
     if(filter==='color'){r=clamp((r-128)*1.18+140);g=clamp((g-128)*1.18+140);b=clamp((b-128)*1.18+140);}
     const i=(y*out.width+x)*4;pixels.data[i]=r;pixels.data[i+1]=g;pixels.data[i+2]=b;pixels.data[i+3]=255;
   }
+  // Curved-edge correction is limited to confirmed document crops, not entire unrecognized photos.
+  if(filter!=='original'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005)){
+    oc.putImageData(pixels,0,0);out=flattenPaper(out);oc=out.getContext('2d',{willReadFrequently:true})!;pixels=oc.getImageData(0,0,out.width,out.height);
+  }
   if(filter==='magic'){
     // Estimate low-frequency illumination from a downsampled, blurred copy.
     const small=document.createElement('canvas');small.width=32;small.height=32;
     oc.putImageData(pixels,0,0);
     const bg=small.getContext('2d')!;bg.drawImage(out,0,0,32,32);
-    const raw=bg.getImageData(0,0,32,32).data,light=new Float32Array(1024);
+    const raw=bg.getImageData(0,0,32,32).data,light=new Float32Array(3072);
     for(let by=0;by<32;by++)for(let bx=0;bx<32;bx++){
-      let white=0;
+      const white=[0,0,0];
       for(let j=Math.max(0,by-2);j<=Math.min(31,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(31,bx+2);k++){
-        const z=(j*32+k)*4;white=Math.max(white,.299*raw[z]+.587*raw[z+1]+.114*raw[z+2]);
+        const z=(j*32+k)*4;for(let k=0;k<3;k++)white[k]=Math.max(white[k],raw[z+k]);
       }
-      light[by*32+bx]=Math.min(2.2,245/Math.max(100,white));
+      for(let k=0;k<3;k++)light[(by*32+bx)*3+k]=Math.min(2.2,252/Math.max(100,white[k]));
     }
     for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
       const xx=x*31/Math.max(1,out.width-1),yy=y*31/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
       const bx1=Math.min(31,bx+1),by1=Math.min(31,by+1);
-      const factor=(light[by*32+bx]*(1-fx)+light[by*32+bx1]*fx)*(1-fy)+(light[by1*32+bx]*(1-fx)+light[by1*32+bx1]*fx)*fy;
       const i=(y*out.width+x)*4;
-      for(let k=0;k<3;k++){const v=pixels.data[i+k]*factor;pixels.data[i+k]=clamp(v>205?205+(v-205)*1.25:(v-128)*1.16+128);}
+      const normalized=[0,1,2].map(k=>pixels.data[i+k]*((light[(by*32+bx)*3+k]*(1-fx)+light[(by*32+bx1)*3+k]*fx)*(1-fy)+(light[(by1*32+bx)*3+k]*(1-fx)+light[(by1*32+bx1)*3+k]*fx)*fy));
+      const brightness=.299*normalized[0]+.587*normalized[1]+.114*normalized[2],saturation=Math.max(...normalized)-Math.min(...normalized);
+      const target=brightness>220?Math.min(255,220+(brightness-220)*1.35):Math.max(0,(brightness-12)*1.06-8);
+      for(let k=0;k<3;k++)pixels.data[i+k]=clamp(target+(normalized[k]-brightness)*(saturation>24?1:.45));
     }
   }
-  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?22:0)};
+  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?38:0)};
   if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
     for(let k=0;k<3;k++){
       let v=(pixels.data[i+k]-128)*(1+a.contrast/100)+128+a.brightness;

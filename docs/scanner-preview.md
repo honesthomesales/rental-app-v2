@@ -1,0 +1,5 @@
+# Scanner development preview
+Isolated branch; no production merge or database migrations authorized.
+Open /scanner on an authenticated preview deployment. Current slice: local photo/import, manual corner crop and perspective warp, basic color/grayscale/BW presets, rotation, append/delete pages, PDF/JPEG/original export, native file share where supported. Drafts are session-only; export before leaving. No uploads, no new dependencies, no financial APIs.
+Not implemented: automatic edge detection, professional shadow/glare correction, OCR, searchable PDFs, signature tools, PDF merge/split/encryption, document library, rental links, offline persistence, and other approved roadmap features.
+Validation required before any merge: full Next build, targeted Jest geometry tests, existing financial regression tests, authenticated preview on Android and iOS, 50-page memory stress test, comparison of output with representative CamScanner scans. Never use production tenant documents in preview without authorization. Verify production deployment commit separately.

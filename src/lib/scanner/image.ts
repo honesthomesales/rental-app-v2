@@ -67,7 +67,25 @@ export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2
  const inliers=points.filter(p=>Math.abs(p.d-predict(p.u))<Math.max(3,depth*.012));
  if(inliers.length<15)return null;coeff=fit(inliers);if(!coeff)return null;
  if(inliers.reduce((s,p)=>s+Math.abs(p.d-predict(p.u)),0)/inliers.length>Math.max(2.5,depth*.009))return null;
- const curve=Array.from({length:65},(_,i)=>Math.max(0,Math.min(limit,predict(i/64)+.9))/depth);
+ // Refine the fitted curve locally, including its endpoints. This captures
+ // curled corners that a global quadratic approximation misses.
+ const fitted=Array.from({length:65},(_,i)=>Math.max(0,Math.min(limit,predict(i/64))));
+ const refined=fitted.map((expected,i)=>{
+  const s=Math.max(2,Math.min(span-3,Math.round(i/64*(span-1))));
+  const rgb=(d:number)=>[0,1,2].map(k=>median([-2,-1,0,1,2].map(t=>data[color(s+t,d)+k])));
+  const window=Math.max(4,Math.round(depth*.045));
+  let best=0,offset=expected;
+  for(let d=Math.max(2,Math.floor(expected-window));d<=Math.min(limit,Math.ceil(expected+window));d++){
+   const inside=[0,1,2].map(k=>median([1,2,3,4].map(t=>rgb(d+t)[k])));
+   const outside=[0,1,2].map(k=>median([-2,-1,0].map(t=>rgb(d+t)[k])));
+   const g=dist(inside,outside);
+   const delta=.299*(inside[0]-outside[0])+.587*(inside[1]-outside[1])+.114*(inside[2]-outside[2]);
+   const score=g-Math.abs(d-expected)*.65;
+   if(g>14&&delta>3&&score>best){best=score;offset=d;}
+  }
+  return offset;
+ });
+ const curve=refined.map((v,i)=>Math.min(.159,Math.max(0,median(refined.slice(Math.max(0,i-1),Math.min(65,i+2)))+1.5)/depth));
  if(Math.max(...curve)>.155)return null;
  return curve;
 }

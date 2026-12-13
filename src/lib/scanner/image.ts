@@ -72,7 +72,8 @@ export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2
  const fitted=Array.from({length:65},(_,i)=>Math.max(0,Math.min(limit,predict(i/64))));
  const refined=fitted.map((expected,i)=>{
   const s=Math.max(2,Math.min(span-3,Math.round(i/64*(span-1))));
-  const rgb=(d:number)=>[0,1,2].map(k=>median([-2,-1,0,1,2].map(t=>data[color(s+t,d)+k])));
+  const strip=Array.from({length:limit+5},(_,d)=>[0,1,2].map(k=>median([-2,-1,0,1,2].map(t=>data[color(s+t,d)+k]))));
+  const rgb=(d:number)=>strip[d];
   const window=Math.max(4,Math.round(depth*.045));
   let best=0,offset=expected;
   for(let d=Math.max(2,Math.floor(expected-window));d<=Math.min(limit,Math.ceil(expected+window));d++){
@@ -142,27 +143,27 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   }
   if(filter==='magic'){
     // Estimate low-frequency illumination from a downsampled, blurred copy.
-    const small=document.createElement('canvas');small.width=32;small.height=32;
+    const small=document.createElement('canvas');const grid=48;small.width=grid;small.height=grid;
     oc.putImageData(pixels,0,0);
-    const bg=small.getContext('2d')!;bg.drawImage(out,0,0,32,32);
-    const raw=bg.getImageData(0,0,32,32).data,light=new Float32Array(3072);
-    for(let by=0;by<32;by++)for(let bx=0;bx<32;bx++){
+    const bg=small.getContext('2d')!;bg.drawImage(out,0,0,grid,grid);
+    const raw=bg.getImageData(0,0,grid,grid).data,light=new Float32Array(grid*grid*3);
+    for(let by=0;by<grid;by++)for(let bx=0;bx<grid;bx++){
       const white=[0,0,0];
-      for(let j=Math.max(0,by-2);j<=Math.min(31,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(31,bx+2);k++){
-        const z=(j*32+k)*4;for(let k=0;k<3;k++)white[k]=Math.max(white[k],raw[z+k]);
+      for(let j=Math.max(0,by-1);j<=Math.min(grid-1,by+1);j++)for(let k=Math.max(0,bx-1);k<=Math.min(grid-1,bx+1);k++){
+        const z=(j*grid+k)*4;for(let k=0;k<3;k++)white[k]=Math.max(white[k],raw[z+k]);
       }
-      for(let k=0;k<3;k++)light[(by*32+bx)*3+k]=Math.min(2.2,252/Math.max(100,white[k]));
+      for(let k=0;k<3;k++)light[(by*grid+bx)*3+k]=Math.min(3.2,252/Math.max(65,white[k]));
     }
     for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
-      const xx=x*31/Math.max(1,out.width-1),yy=y*31/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
-      const bx1=Math.min(31,bx+1),by1=Math.min(31,by+1);
+      const xx=x*(grid-1)/Math.max(1,out.width-1),yy=y*(grid-1)/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
+      const bx1=Math.min(grid-1,bx+1),by1=Math.min(grid-1,by+1);
       const i=(y*out.width+x)*4;
-      const a=(by*32+bx)*3,b=(by*32+bx1)*3,c=(by1*32+bx)*3,d=(by1*32+bx1)*3;
+      const a=(by*grid+bx)*3,b=(by*grid+bx1)*3,c=(by1*grid+bx)*3,d=(by1*grid+bx1)*3;
       const f0=(light[a]*(1-fx)+light[b]*fx)*(1-fy)+(light[c]*(1-fx)+light[d]*fx)*fy;
       const f1=(light[a+1]*(1-fx)+light[b+1]*fx)*(1-fy)+(light[c+1]*(1-fx)+light[d+1]*fx)*fy;
       const f2=(light[a+2]*(1-fx)+light[b+2]*fx)*(1-fy)+(light[c+2]*(1-fx)+light[d+2]*fx)*fy;
       const r=pixels.data[i]*f0,g=pixels.data[i+1]*f1,bl=pixels.data[i+2]*f2,brightness=.299*r+.587*g+.114*bl,saturation=Math.max(r,g,bl)-Math.min(r,g,bl);
-      const target=brightness>220?Math.min(255,220+(brightness-220)*1.35):Math.max(0,(brightness-12)*1.06-8),color=saturation>24?1:.45;
+      const target=brightness>=242?255:brightness>=224?230+(brightness-224)*25/18:brightness>=200?177+(brightness-200)*53/24:brightness>=160?115+(brightness-160)*62/40:brightness>=100?62+(brightness-100)*53/60:brightness*.62,color=saturation>30?1:.35;
       pixels.data[i]=clamp(target+(r-brightness)*color);pixels.data[i+1]=clamp(target+(g-brightness)*color);pixels.data[i+2]=clamp(target+(bl-brightness)*color);
     }
   }

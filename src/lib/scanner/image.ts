@@ -33,7 +33,7 @@ export async function loadImage(url: string): Promise<HTMLImageElement> {
 // rejects isolated printed marks or folds in the background.
 export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2|3):number[]|null{
  const horizontal=side<2,depth=horizontal?h:w,span=horizontal?w:h,reverse=side===1||side===3;
- const limit=Math.floor(depth*.12);if(limit<8)return null;
+ const limit=Math.floor(depth*.16);if(limit<8)return null;
  const median=(a:number[])=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
  const color=(s:number,d:number)=>{
   const a=Math.max(0,Math.min(span-1,Math.round(s))),b=Math.max(0,Math.min(depth-1,Math.round(d))),z=reverse?depth-1-b:b;
@@ -43,15 +43,15 @@ export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2
  const points:{u:number;d:number}[]=[];
  for(let i=0;i<25;i++){
   const u=.10+.80*i/24,s=u*(span-1),strip:number[][]=[];
-  for(let d=0;d<Math.ceil(depth*.18);d++){
+  for(let d=0;d<Math.ceil(depth*.23);d++){
    const indices=[-2,-1,0,1,2].map(k=>color(s+k,d));strip.push([0,1,2].map(k=>median(indices.map(j=>data[j+k]))));
   }
   const average=(from:number,to:number)=>[0,1,2].map(k=>median(strip.slice(from,to).map(v=>v[k])));
-  const ref=average(Math.round(depth*.115),Math.round(depth*.17));
+  const ref=average(Math.round(depth*.16),Math.round(depth*.22));
   let best=0,offset=0;
   for(let d=2;d<limit;d++){
    const inside=average(d+2,d+5),outside=average(d-2,d+1),di=dist(inside,ref),diff=dist(outside,ref)-di,g=dist(inside,outside);
-   if(di<24&&diff>12&&g>16&&g+diff>best){best=g+diff;offset=d;}
+   if(di<48&&diff>8&&g>10&&g+diff>best){best=g+diff;offset=d;}
   }
   if(best)points.push({u,d:offset});
  }
@@ -68,7 +68,7 @@ export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2
  if(inliers.length<15)return null;coeff=fit(inliers);if(!coeff)return null;
  if(inliers.reduce((s,p)=>s+Math.abs(p.d-predict(p.u)),0)/inliers.length>Math.max(2.5,depth*.009))return null;
  const curve=Array.from({length:65},(_,i)=>Math.max(0,Math.min(limit,predict(i/64)+.9))/depth);
- if(Math.max(...curve)>.115)return null;
+ if(Math.max(...curve)>.155)return null;
  return curve;
 }
 function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
@@ -318,6 +318,77 @@ function plausiblePaper(c:Corners,w:number,h:number){
   return c.every((p,i)=>{const q=c[(i+1)%4];return (q.x-p.x)*(.5-p.y)-(q.y-p.y)*(.5-p.x)>0;});
 }
 /** Prefer independent agreement. Otherwise use a strong line fit or reject implausible contours. */
+
+/** Trace a centered sheet using local color transitions, including shadowed paper.
+ * Each ray compares the paper-facing and background-facing sides of an edge.
+ * Robust fits reject text, clothing folds and isolated screen highlights.
+ */
+export function traceCenteredPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
+ if(w<40||h<40)return null;
+ const median=(a:number[])=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
+ const luminance=(a:number[])=>.299*a[0]+.587*a[1]+.114*a[2];
+ const distance=(a:number[],b:number[])=>Math.sqrt(((a[0]-b[0])**2+(a[1]-b[1])**2+(a[2]-b[2])**2)/3);
+ type Sample={u:number;d:number;score:number};
+ function trace(side:number,from=.23,to=.77):Sample[]{
+  const horizontal=side<2,reverse=side===1||side===3,depth=horizontal?h:w,span=horizontal?w:h,points:Sample[]=[];
+  for(let i=0;i<25;i++){
+   const u=from+(to-from)*i/24,s=Math.round(u*(span-1)),strip:number[][]=[];
+   for(let d=0;d<Math.ceil(depth*.49);d++){
+    const z=reverse?depth-1-d:d,indices=[-2,-1,0,1,2].map(k=>{const a=Math.max(0,Math.min(span-1,s+k));return (horizontal?z*w+a:a*w+z)*4;});
+    strip.push([0,1,2].map(k=>median(indices.map(j=>data[j+k]))));
+   }
+   const avg=(a:number,b:number)=>[0,1,2].map(k=>median(strip.slice(a,b).map(v=>v[k])));
+   const ref=avg(Math.floor(depth*.32),Math.floor(depth*.48));
+   let best=0,offset=0;
+   for(let d=3;d<Math.floor(depth*.38);d++){
+    const inside=avg(d+1,d+5),outside=avg(d-3,d),g=distance(inside,outside),di=distance(inside,ref);
+    if(g<10||di>75||luminance(inside)<luminance(outside)+3)continue;
+    const score=g-Math.min(20,di*.18);if(score>best){best=score;offset=d;}
+   }
+   if(best>7)points.push({u,d:offset,score:best});
+  }return points;
+ }
+ function fit(points:Sample[],degree:number):number[]|null{
+  const n=degree+1,m=Array.from({length:n},()=>Array(n+1).fill(0) as number[]);
+  for(const p of points){const v=[1,p.u,p.u*p.u];for(let i=0;i<n;i++){for(let j=0;j<n;j++)m[i][j]+=v[i]*v[j];m[i][n]+=v[i]*p.d;}}
+  for(let i=0;i<n;i++){let r=i;for(let j=i+1;j<n;j++)if(Math.abs(m[j][i])>Math.abs(m[r][i]))r=j;[m[i],m[r]]=[m[r],m[i]];const q=m[i][i];if(Math.abs(q)<1e-8)return null;for(let j=i;j<=n;j++)m[i][j]/=q;for(let k=0;k<n;k++)if(k!==i){const s=m[k][i];for(let j=i;j<=n;j++)m[k][j]-=s*m[i][j];}}
+  return m.map(r=>r[n]);
+ }
+ const evaluate=(c:number[],u:number)=>c[0]+c[1]*u+(c[2]||0)*u*u;
+ function robust(points:Sample[],degree:number,depth:number){
+  if(points.length<16)return null;let best:Sample[]=[];let score=0;
+  const tolerance=Math.max(2.5,depth*.018);
+  for(let i=0;i<points.length;i+=3)for(let j=i+5;j<points.length;j+=3)for(let k=degree===2?j+5:j;k<points.length;k+=degree===2?3:points.length){
+   const coeff=fit(degree===2?[points[i],points[j],points[k]]:[points[i],points[j]],degree);if(!coeff)continue;
+   const inliers=points.filter(p=>Math.abs(p.d-evaluate(coeff,p.u))<=tolerance);
+   const s=inliers.reduce((sum,p)=>sum+Math.min(55,p.score),0);
+   if(s>score){best=inliers;score=s;}
+  }
+  if(best.length<16||best[best.length-1].u-best[0].u<.35||best.reduce((s,p)=>s+p.score,0)/best.length<13)return null;
+  const c=fit(best,degree);if(!c)return null;return c;
+ }
+ const left=robust(trace(2),1,w),right=robust(trace(3),1,w);
+ if(!left||!right)return null;
+ const xl=evaluate(left,.5)/(w-1),xr=1-evaluate(right,.5)/(w-1);
+ if(xr-xl<.34)return null;
+ const from=Math.max(.05,xl+(xr-xl)*.08),to=Math.min(.95,xr-(xr-xl)*.08);
+ const top=robust(trace(0,from,to),2,h),bottom=robust(trace(1,from,to),2,h);if(!top||!bottom)return null;
+ const xy=(rightSide:boolean,bottomSide:boolean)=>{
+  const vertical=rightSide?right:left,horizontal=bottomSide?bottom:top;
+  let x=rightSide?xr:xl,y=bottomSide?.85:.15;
+  for(let i=0;i<5;i++){
+   const d=evaluate(horizontal,x)/(h-1);y=bottomSide?1-d:d;
+   const s=evaluate(vertical,y)/(w-1);x=rightSide?1-s:s;
+  }
+  // Keep a small external margin; curved-edge refinement removes remaining surroundings.
+  return {x:Math.max(0,Math.min(1,x+(rightSide?.004:-.004))),y:Math.max(0,Math.min(1,y+(bottomSide?.004:-.004)))};
+ };
+ const c=[xy(false,false),xy(true,false),xy(true,true),xy(false,true)] as Corners;
+ if(!validCorners(c)||!plausiblePaper(c,w,h))return null;
+ const area=Math.abs(c.reduce((s,p,i)=>s+p.x*c[(i+1)%4].y-p.y*c[(i+1)%4].x,0))/2;
+ return area>.16&&area<.96?c:null;
+}
+
 export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
   const contour=detectContour(data,w,h);
   // Bound the line search resolution, even when detecting a full-resolution capture.
@@ -331,7 +402,7 @@ export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corn
     const center={x:line.corners.reduce((s,p)=>s+p.x,0)/4,y:line.corners.reduce((s,p)=>s+p.y,0)/4};
     return line.corners.map(p=>({x:Math.max(0,Math.min(1,center.x+(p.x-center.x)*1.025)),y:Math.max(0,Math.min(1,center.y+(p.y-center.y)*1.025))})) as Corners;
   }
-  return contour&&plausiblePaper(contour,w,h)?contour:null;
+  return contour&&plausiblePaper(contour,w,h)?contour:traceCenteredPaper(data,w,h);
 }
 
 export function detectFrame(source:CanvasImageSource,width:number,height:number,canvas:HTMLCanvasElement,maxSide=280):Corners|null{
@@ -339,7 +410,9 @@ export function detectFrame(source:CanvasImageSource,width:number,height:number,
   const scale=Math.min(1,maxSide/Math.max(width,height)),w=Math.max(16,Math.round(width*scale)),h=Math.max(16,Math.round(height*scale));
   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
   const ctx=canvas.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(source,0,0,w,h);
-  return detectBrightPaper(ctx.getImageData(0,0,w,h).data,w,h);
+  const pixels=ctx.getImageData(0,0,w,h).data;
+  if(maxSide>=280){const traced=traceCenteredPaper(pixels,w,h);if(traced)return traced;}
+  return detectBrightPaper(pixels,w,h);
 }
 export async function autoCorners(url:string):Promise<Corners|null>{
   const img=await loadImage(url);return detectFrame(img,img.naturalWidth,img.naturalHeight,document.createElement('canvas'),420);

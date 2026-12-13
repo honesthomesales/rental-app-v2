@@ -48,7 +48,7 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
   locked.current=true;setCapturing(true);
   try{
    const frame=document.createElement('canvas');frame.width=v.videoWidth;frame.height=v.videoHeight;frame.getContext('2d')!.drawImage(v,0,0);
-   const found=detectFrame(frame,frame.width,frame.height,document.createElement('canvas'),240);
+   const found=detectFrame(frame,frame.width,frame.height,document.createElement('canvas'),320);
    const previous=last.current;
    // Never warp from a stale outline or an unstable/conflicting detection.
    let corners=found&&previous&&validCorners(found)&&Date.now()-recent.current<500&&stable.current>=2&&distance(found,previous)<.065?found:null;

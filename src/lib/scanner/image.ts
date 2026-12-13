@@ -119,25 +119,73 @@ export function traceResidualEdge(data:Uint8ClampedArray,w:number,h:number,side:
  return supported.map(v=>Math.min(.12,Math.max(0,(v+(v>0?1.4:0))/depth)));
 }
 
+/** Only a broad, consistent bow on both horizontal edges justifies moving
+ * document content. A local border irregularity is not a geometric warp. */
+export function coherentPaperBow(top:number[]|null,bottom:number[]|null):number{
+ if(!top||!bottom||top.length!==65||bottom.length!==65)return 0;
+ function fit(curve:number[]){
+  const first=curve.slice(0,5).reduce((s,v)=>s+v,0)/5,last=curve.slice(60).reduce((s,v)=>s+v,0)/5;
+  let sum=0,norm=0;const points:{q:number;d:number}[]=[];
+  for(let i=5;i<60;i++){const u=i/64,q=4*u*(1-u),d=curve[i]-(first*(1-u)+last*u);sum+=q*d;norm+=q*q;points.push({q,d});}
+  const amplitude=sum/Math.max(.001,norm),error=Math.sqrt(points.reduce((s,p)=>s+(p.d-amplitude*p.q)**2,0)/points.length);
+  return {amplitude,error};
+ }
+ const a=fit(top),b=fit(bottom);
+ // The same signed displacement in image coordinates appears with opposite
+ // signs in inward offsets. Reject contradictory, noisy or one-sided fits.
+ if(a.amplitude*b.amplitude>=0||Math.min(Math.abs(a.amplitude),Math.abs(b.amplitude))<.009||Math.abs(a.amplitude+b.amplitude)>.018||Math.max(a.error,b.error)>.009)return 0;
+ return Math.max(-.035,Math.min(.035,(a.amplitude-b.amplitude)/2));
+}
 function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
- const w=out.width,h=out.height,scale=Math.min(1,360/Math.max(w,h)),small=document.createElement('canvas');small.width=Math.max(16,Math.round(w*scale));small.height=Math.max(16,Math.round(h*scale));
- const sc=small.getContext('2d',{willReadFrequently:true})!;sc.drawImage(out,0,0,small.width,small.height);
- const sample=sc.getImageData(0,0,small.width,small.height).data;
- const curves=([0,1,2,3] as const).map(s=>traceResidualEdge(sample,small.width,small.height,s)||fitPaperEdge(sample,small.width,small.height,s));
+ const w=out.width,h=out.height,scale=Math.min(1,420/Math.max(w,h)),small=document.createElement('canvas');small.width=Math.max(16,Math.round(w*scale));small.height=Math.max(16,Math.round(h*scale));
+ const sc=small.getContext('2d',{willReadFrequently:true})!;
+ const read=()=>{sc.drawImage(out,0,0,small.width,small.height);return sc.getImageData(0,0,small.width,small.height).data;};
+ let sample=read();
+ const bow=coherentPaperBow(fitPaperEdge(sample,small.width,small.height,0),fitPaperEdge(sample,small.width,small.height,1));
+ if(Math.abs(bow)>.008){
+  // One smooth vertical displacement field, never independent pixel-column
+  // stretching. Fade toward horizontal margins to stay inside the source.
+  const src=out.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,w,h).data;
+  const result=document.createElement('canvas');result.width=w;result.height=h;const ctx=result.getContext('2d')!,pixels=ctx.createImageData(w,h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1);
+   const fade=Math.min(1,v/.10,(1-v)/.10);
+   const sy=Math.max(0,Math.min(h-1,y+bow*4*u*(1-u)*fade*(h-1))),iy=Math.floor(sy),jy=Math.min(h-1,iy+1),f=sy-iy,i=(y*w+x)*4;
+   for(let k=0;k<3;k++)pixels.data[i+k]=src[(iy*w+x)*4+k]*(1-f)+src[(jy*w+x)*4+k]*f;
+   pixels.data[i+3]=255;
+  }
+  ctx.putImageData(pixels,0,0);out=result;sample=read();
+ }
+ // Clean residual outside-paper strips separately. Do not stretch letters
+ // or signatures to match irregular edges. Only whiten boundary-connected
+ // dark/color-discontinuous pixels, inside a narrow verified margin.
+ const sw=small.width,sh=small.height,n=sw*sh;
+ const curves=([0,1,2,3] as const).map(s=>traceResidualEdge(sample,sw,sh,s));
  if(!curves.some(Boolean))return out;
  const value=(curve:number[]|null,t:number)=>{if(!curve)return 0;const x=Math.max(0,Math.min(64,t*64)),i=Math.floor(x);return curve[i]*(1-(x-i))+curve[Math.min(64,i+1)]*(x-i);};
- const src=out.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,w,h).data;
- const result=document.createElement('canvas');result.width=w;result.height=h;const ctx=result.getContext('2d')!,pixels=ctx.createImageData(w,h);
- const top=Float32Array.from({length:w},(_,x)=>value(curves[0],x/Math.max(1,w-1))),bottom=Float32Array.from({length:w},(_,x)=>value(curves[1],x/Math.max(1,w-1)));
- const left=Float32Array.from({length:h},(_,y)=>value(curves[2],y/Math.max(1,h-1))),right=Float32Array.from({length:h},(_,y)=>value(curves[3],y/Math.max(1,h-1)));
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-  const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1);
-  const sx=(left[y]+u*(1-left[y]-right[y]))*(w-1),sy=(top[x]+v*(1-top[x]-bottom[x]))*(h-1);
-  const ix=Math.floor(sx),iy=Math.floor(sy),jx=Math.min(w-1,ix+1),jy=Math.min(h-1,iy+1),fx=sx-ix,fy=sy-iy,i=(y*w+x)*4;
-  for(let k=0;k<3;k++)pixels.data[i+k]=(src[(iy*w+ix)*4+k]*(1-fx)+src[(iy*w+jx)*4+k]*fx)*(1-fy)+(src[(jy*w+ix)*4+k]*(1-fx)+src[(jy*w+jx)*4+k]*fx)*fy;
-  pixels.data[i+3]=255;
+ const allowed=new Uint8Array(n),seen=new Uint8Array(n),queue=new Int32Array(n);
+ const lum=(i:number)=>.299*sample[i*4]+.587*sample[i*4+1]+.114*sample[i*4+2];
+ for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){
+  const u=x/Math.max(1,sw-1),v=y/Math.max(1,sh-1),i=y*sw+x;
+  const distances=[v,1-v,u,1-u],side=distances.reduce((best,d,k)=>d<distances[best]?k:best,0);
+  const horizontal=side<2,t=horizontal?u:v,curve=value(curves[side],t);
+  if(curve<=0||distances[side]>Math.min(.065,curve))continue;
+  const depth=horizontal?sh:sw,inside=Math.min(depth-1,Math.round((Math.min(.12,curve+.025))*(depth-1)));
+  const ix=horizontal?x:side===2?inside:sw-1-inside,iy=horizontal?(side===0?inside:sh-1-inside):y,j=iy*sw+ix;
+  const delta=Math.sqrt(((sample[i*4]-sample[j*4])**2+(sample[i*4+1]-sample[j*4+1])**2+(sample[i*4+2]-sample[j*4+2])**2)/3);
+  if(delta>14&&lum(j)-lum(i)>9)allowed[i]=1;
  }
- ctx.putImageData(pixels,0,0);return result;
+ let head=0,tail=0;const push=(i:number)=>{if(allowed[i]&&!seen[i]){seen[i]=1;queue[tail++]=i;}};
+ for(let x=0;x<sw;x++){push(x);push((sh-1)*sw+x);}
+ for(let y=0;y<sh;y++){push(y*sw);push(y*sw+sw-1);}
+ while(head<tail){const i=queue[head++],x=i%sw,y=(i/sw)|0;if(x)push(i-1);if(x<sw-1)push(i+1);if(y)push(i-sw);if(y<sh-1)push(i+sw);}
+ if(!tail)return out;
+ const ctx=out.getContext('2d',{willReadFrequently:true})!,pixels=ctx.getImageData(0,0,w,h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const a=Math.min(sw-1,Math.round(x*(sw-1)/Math.max(1,w-1))),b=Math.min(sh-1,Math.round(y*(sh-1)/Math.max(1,h-1)));
+  if(seen[b*sw+a]){const i=(y*w+x)*4;pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=255;}
+ }
+ ctx.putImageData(pixels,0,0);return out;
 }
 
 export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
@@ -172,13 +220,13 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   }
   if(filter==='magic'){
     // Estimate low-frequency illumination from a downsampled, blurred copy.
-    const small=document.createElement('canvas');const grid=48;small.width=grid;small.height=grid;
+    const small=document.createElement('canvas');const grid=40;small.width=grid;small.height=grid;
     oc.putImageData(pixels,0,0);
     const bg=small.getContext('2d')!;bg.drawImage(out,0,0,grid,grid);
     const raw=bg.getImageData(0,0,grid,grid).data,light=new Float32Array(grid*grid*3);
     for(let by=0;by<grid;by++)for(let bx=0;bx<grid;bx++){
       const white=[0,0,0];
-      for(let j=Math.max(0,by-1);j<=Math.min(grid-1,by+1);j++)for(let k=Math.max(0,bx-1);k<=Math.min(grid-1,bx+1);k++){
+      for(let j=Math.max(0,by-2);j<=Math.min(grid-1,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(grid-1,bx+2);k++){
         const z=(j*grid+k)*4;for(let k=0;k<3;k++)white[k]=Math.max(white[k],raw[z+k]);
       }
       for(let k=0;k<3;k++)light[(by*grid+bx)*3+k]=Math.min(3.2,252/Math.max(65,white[k]));
@@ -192,11 +240,11 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       const f1=(light[a+1]*(1-fx)+light[b+1]*fx)*(1-fy)+(light[c+1]*(1-fx)+light[d+1]*fx)*fy;
       const f2=(light[a+2]*(1-fx)+light[b+2]*fx)*(1-fy)+(light[c+2]*(1-fx)+light[d+2]*fx)*fy;
       const r=pixels.data[i]*f0,g=pixels.data[i+1]*f1,bl=pixels.data[i+2]*f2,brightness=.299*r+.587*g+.114*bl,saturation=Math.max(r,g,bl)-Math.min(r,g,bl);
-      const target=brightness>=242?255:brightness>=224?230+(brightness-224)*25/18:brightness>=200?177+(brightness-200)*53/24:brightness>=160?115+(brightness-160)*62/40:brightness>=100?62+(brightness-100)*53/60:brightness*.62,color=saturation>30?1:.35;
+      const target=brightness>=240?255:brightness>=215?223+(brightness-215)*32/25:brightness>=160?144+(brightness-160)*79/55:brightness>=100?80+(brightness-100)*64/60:brightness*.8,color=saturation>30?1:.55;
       pixels.data[i]=clamp(target+(r-brightness)*color);pixels.data[i+1]=clamp(target+(g-brightness)*color);pixels.data[i+2]=clamp(target+(bl-brightness)*color);
     }
   }
-  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?38:0)};
+  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?24:0)};
   if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
     for(let k=0;k<3;k++){
       let v=(pixels.data[i+k]-128)*(1+a.contrast/100)+128+a.brightness;
@@ -210,12 +258,13 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       const i=(y*w+x)*4;
       for(let k=0;k<3;k++){
         const p=i+k,v=copy[p],avg=(copy[p-4]+copy[p+4]+copy[p-4*w]+copy[p+4*w])/4;
-        pixels.data[p]=clamp(v+(a.denoise&&Math.abs(v-avg)<25?(avg-v)*.35:0)+(v-avg)*a.sharpness/100);
+        pixels.data[p]=clamp(v+(a.denoise&&Math.abs(v-avg)<25?(avg-v)*.35:0)+(filter==='magic'?Math.max(-12,Math.min(12,(v-avg)*a.sharpness/100)):(v-avg)*a.sharpness/100));
       }
     }
   }
   oc.putImageData(pixels,0,0);
-  const rotated=document.createElement('canvas');const turn=((rotation%360)+360)%360;
+  const turn=((rotation%360)+360)%360;if(!turn&&!adjustments.straighten)return out;
+  const rotated=document.createElement('canvas');
   rotated.width=turn%180?out.height:out.width;rotated.height=turn%180?out.width:out.height;
   const rc=rotated.getContext('2d')!;rc.translate(rotated.width/2,rotated.height/2);rc.fillStyle='#fff';rc.fillRect(-rotated.width/2,-rotated.height/2,rotated.width,rotated.height);rc.rotate((turn+adjustments.straighten)*Math.PI/180);rc.drawImage(out,-out.width/2,-out.height/2);
   return rotated;

@@ -1,6 +1,6 @@
 export type Point = { x: number; y: number };
 export type Corners = [Point, Point, Point, Point];
-export type Filter = 'original' | 'color' | 'gray' | 'bw';
+export type Filter = 'original' | 'color' | 'gray' | 'bw' | 'magic';
 export const fullCorners: Corners = [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
 
 // Project a rectangle onto a convex quadrilateral (normalized source coordinates).
@@ -25,10 +25,10 @@ export function validCorners(c: Corners): boolean {
 export async function loadImage(url: string): Promise<HTMLImageElement> {
   const image=new Image(); image.src=url; await image.decode(); return image;
 }
-export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number):Promise<HTMLCanvasElement>{
+export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
-  const scale=Math.min(1,2200/Math.max(image.naturalWidth,image.naturalHeight));
+  const scale=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
   const src=document.createElement('canvas');src.width=Math.max(1,Math.round(image.naturalWidth*scale));src.height=Math.max(1,Math.round(image.naturalHeight*scale));
   const sc=src.getContext('2d',{willReadFrequently:true})!;sc.drawImage(image,0,0,src.width,src.height);
   const data=sc.getImageData(0,0,src.width,src.height).data;
@@ -50,9 +50,54 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
     if(filter==='color'){r=clamp((r-128)*1.18+140);g=clamp((g-128)*1.18+140);b=clamp((b-128)*1.18+140);}
     const i=(y*out.width+x)*4;pixels.data[i]=r;pixels.data[i+1]=g;pixels.data[i+2]=b;pixels.data[i+3]=255;
   }
+  if(filter==='magic'){
+    // Estimate low-frequency illumination from a downsampled, blurred copy.
+    const small=document.createElement('canvas');small.width=32;small.height=32;
+    oc.putImageData(pixels,0,0);
+    const bg=small.getContext('2d')!;bg.drawImage(out,0,0,32,32);
+    const raw=bg.getImageData(0,0,32,32).data;
+    for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
+      const bx=Math.min(31,Math.floor(x*32/out.width)),by=Math.min(31,Math.floor(y*32/out.height));
+      let white=0;
+      for(let j=Math.max(0,by-2);j<=Math.min(31,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(31,bx+2);k++){
+        const z=(j*32+k)*4;white=Math.max(white,.299*raw[z]+.587*raw[z+1]+.114*raw[z+2]);
+      }
+      const i=(y*out.width+x)*4, factor=Math.min(2.2,245/Math.max(100,white));
+      for(let k=0;k<3;k++)pixels.data[i+k]=clamp((pixels.data[i+k]*factor-128)*1.1+128);
+    }
+  }
   oc.putImageData(pixels,0,0);
   const rotated=document.createElement('canvas');const turn=((rotation%360)+360)%360;
   rotated.width=turn%180?out.height:out.width;rotated.height=turn%180?out.width:out.height;
   const rc=rotated.getContext('2d')!;rc.translate(rotated.width/2,rotated.height/2);rc.rotate(turn*Math.PI/180);rc.drawImage(out,-out.width/2,-out.height/2);
   return rotated;
+}
+
+/** Conservative bright-paper detector. On low contrast or uncertain geometry, keep full image. */
+export function detectBrightPaper(data: Uint8ClampedArray,w:number,h:number):Corners|null{
+  const hist=new Uint32Array(256);const lum=new Uint8Array(w*h);
+  for(let i=0;i<lum.length;i++){lum[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);hist[lum[i]]++;}
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let left=0,ls=0,best=0,threshold=0;
+  for(let i=0;i<255;i++){left+=hist[i];ls+=i*hist[i];const right=lum.length-left;if(!left||!right)continue;const score=left*right*(ls/left-(sum-ls)/right)**2;if(score>best){best=score;threshold=i;}}
+  if(threshold<35||threshold>225||!best)return null;
+  const seen=new Uint8Array(lum.length);const queue=new Int32Array(lum.length);let biggest:number[]=[];
+  for(let i=0;i<lum.length;i++){if(seen[i]||lum[i]<=threshold)continue;
+    let head=0,tail=1;queue[0]=i;seen[i]=1;
+    while(head<tail){const n=queue[head++],x=n%w;for(const k of [x>0?n-1:-1,x<w-1?n+1:-1,n>=w?n-w:-1,n+w<lum.length?n+w:-1])if(k>=0&&!seen[k]&&lum[k]>threshold){seen[k]=1;queue[tail++]=k;}}
+    if(tail>biggest.length)biggest=Array.from(queue.subarray(0,tail));
+  }
+  if(biggest.length<lum.length*.18||biggest.length>lum.length*.94)return null;
+  const scores=[Infinity,-Infinity,-Infinity,Infinity];const points:Point[]=Array(4);
+  for(const n of biggest){const x=(n%w)/(w-1),y=Math.floor(n/w)/(h-1),s=x+y,d=x-y;
+    if(s<scores[0]){scores[0]=s;points[0]={x,y};}if(d>scores[1]){scores[1]=d;points[1]={x,y};}if(s>scores[2]){scores[2]=s;points[2]={x,y};}if(d<scores[3]){scores[3]=d;points[3]={x,y};}}
+  const c=points as Corners;if(!validCorners(c))return null;
+  const area=Math.abs(c.reduce((s,p,i)=>{const q=c[(i+1)%4];return s+p.x*q.y-q.x*p.y;},0))/2;
+  return area>.2&&biggest.length/(w*h*area)>.65?c:null;
+}
+export async function autoCorners(url:string):Promise<Corners|null>{
+  const img=await loadImage(url);const s=Math.min(1,360/Math.max(img.naturalWidth,img.naturalHeight));
+  const c=document.createElement('canvas');c.width=Math.max(2,Math.round(img.naturalWidth*s));c.height=Math.max(2,Math.round(img.naturalHeight*s));
+  const ctx=c.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(img,0,0,c.width,c.height);
+  return detectBrightPaper(ctx.getImageData(0,0,c.width,c.height).data,c.width,c.height);
 }

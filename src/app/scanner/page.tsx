@@ -1,11 +1,11 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
-import { fullCorners, renderScan, type Corners, type Filter } from '@/lib/scanner/image';
+import { fullCorners, renderScan, autoCorners, type Corners, type Filter } from '@/lib/scanner/image';
 import { PDFDocument } from 'pdf-lib';
 
 type ScanPage = {id:string; source:string; corners:Corners; filter:Filter; rotation:number};
-const filters: {value:Filter;label:string}[]=[{value:'original',label:'Original color'},{value:'color',label:'Enhanced color'},{value:'gray',label:'Grayscale'},{value:'bw',label:'Black & white'}];
+const filters: {value:Filter;label:string}[]=[{value:'magic',label:'Auto Magic'},{value:'original',label:'Original color'},{value:'color',label:'Enhanced color'},{value:'gray',label:'Grayscale'},{value:'bw',label:'Black & white'}];
 function save(blob:Blob,name:string){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 export default function ScannerPage(){
   const {status}=useAuth();
@@ -23,17 +23,18 @@ function ScannerWorkspace(){
   const urls=useRef(new Set<string>());
   const active=pages.find(p=>p.id===selected);
   useEffect(()=>{const current=urls.current;return()=>{current.forEach(u=>URL.revokeObjectURL(u));current.clear();}},[]);
-  useEffect(()=>{let cancelled=false;setPreview('');if(active)renderScan(active.source,active.corners,active.filter,active.rotation).then(c=>{if(!cancelled)setPreview(c.toDataURL('image/jpeg',.7));}).catch(e=>{if(!cancelled)setError(String(e));});return()=>{cancelled=true;};},[active]);
-  function add(files:FileList|null){
+  useEffect(()=>{let cancelled=false;setPreview('');const timer=setTimeout(()=>{if(active)renderScan(active.source,active.corners,active.filter,active.rotation,900).then(c=>{if(!cancelled)setPreview(c.toDataURL('image/jpeg',.7));}).catch(e=>{if(!cancelled)setError(String(e));});},180);return()=>{cancelled=true;clearTimeout(timer);};},[active]);
+  async function add(files:FileList|null){
     if(!files)return;
-    const added:ScanPage[]=[];setError('');
-    for(const f of Array.from(files)){
+    const added:ScanPage[]=[];setError('');setBusy(true);
+    try{for(const f of Array.from(files)){
       if(!f.type.startsWith('image/')||f.size>30*1024*1024){setError('Only images up to 30 MB are accepted.');continue;}
       if(pages.length+added.length>=50){setError('Maximum 50 pages per document.');break;}
       const source=URL.createObjectURL(f);urls.current.add(source);
-      added.push({id:crypto.randomUUID(),source,corners:fullCorners.map(p=>({...p})) as Corners,filter:'color',rotation:0});
+      const detected=await autoCorners(source).catch(()=>null);
+      added.push({id:crypto.randomUUID(),source,corners:detected||fullCorners.map(p=>({...p})) as Corners,filter:'magic',rotation:0});
     }
-    setPages(p=>[...p,...added]);if(added.length)setSelected(added[0].id);
+    setPages(p=>[...p,...added]);if(added.length)setSelected(added[0].id);}finally{setBusy(false);}
   }
   function patch(change:Partial<ScanPage>){setPages(p=>p.map(v=>v.id===selected?{...v,...change}:v));}
   function remove(){if(!active)return;const rest=pages.filter(p=>p.id!==selected);URL.revokeObjectURL(active.source);urls.current.delete(active.source);setPages(rest);setSelected(rest[0]?.id||'');}
@@ -60,12 +61,12 @@ function ScannerWorkspace(){
   const button='rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm font-semibold disabled:opacity-40';
   return <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
     <header><p className="text-xs font-semibold uppercase tracking-widest text-blue-700">Honest Home Sales · development preview</p><h1 className="text-3xl font-bold">Document Scanner</h1><p className="text-sm text-gray-600">Local scanning and PDF export. Nothing is uploaded or saved to rental records. Export before leaving this screen.</p></header>
-    <div className="flex flex-wrap gap-3"><label className={button+' cursor-pointer'}>Take photo<input className="sr-only" type="file" accept="image/*" capture="environment" disabled={busy} onChange={e=>{add(e.target.files);e.target.value='';}}/></label><label className={button+' cursor-pointer'}>Import images<input className="sr-only" type="file" accept="image/*" multiple disabled={busy} onChange={e=>{add(e.target.files);e.target.value='';}}/></label></div>
+    <div className="flex flex-wrap gap-3"><label className={button+' cursor-pointer'}>Take photo<input className="sr-only" type="file" accept="image/*" capture="environment" disabled={busy} onChange={e=>{void add(e.target.files);e.target.value='';}}/></label><label className={button+' cursor-pointer'}>Import images<input className="sr-only" type="file" accept="image/*" multiple disabled={busy} onChange={e=>{add(e.target.files);e.target.value='';}}/></label></div>
     {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
     {pages.length>0&&<><div className="flex flex-wrap gap-2">{pages.map((p,i)=><button key={p.id} disabled={busy} className={button+(p.id===selected?' ring-2 ring-blue-600':'')} onClick={()=>setSelected(p.id)}>Page {i+1}</button>)}</div>
     {active&&<div className="grid gap-4 md:grid-cols-2">
       <section className="space-y-3 rounded-xl border bg-white p-3"><h2 className="font-semibold">Adjust document corners</h2><div className="relative touch-none"><img src={active.source} alt="Original scan" className="block w-full"/><svg className="absolute inset-0 h-full w-full" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon points={active.corners.map(p=>p.x*1000+','+p.y*1000).join(' ')} fill="rgba(37,99,235,.12)" stroke="#2563eb" strokeWidth="5"/></svg>{active.corners.map((p,i)=><button key={i} aria-label={'Drag corner '+(i+1)} disabled={busy} className="absolute h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-blue-600 shadow touch-none" style={{left:p.x*100+'%',top:p.y*100+'%'}} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)} onPointerMove={e=>{if(!e.currentTarget.hasPointerCapture(e.pointerId))return;const rect=e.currentTarget.parentElement!.getBoundingClientRect();const corners=active.corners.map((q,j)=>j===i?{x:Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))}:q) as Corners;patch({corners});}}/>)}</div>
-      <button className={button} disabled={busy} onClick={()=>patch({corners:fullCorners.map(p=>({...p})) as Corners})}>Reset crop</button></section>
+      <button className={button} disabled={busy} onClick={()=>patch({corners:fullCorners.map(p=>({...p})) as Corners})}>Reset crop</button> <button className={button} disabled={busy} onClick={async()=>{setBusy(true);try{const c=await autoCorners(active.source);if(c)patch({corners:c});else setError('No reliable paper edges found. Adjust corners manually.');}catch(e){setError(String(e));}finally{setBusy(false);}}}>Auto crop</button></section>
       <section className="space-y-3 rounded-xl border bg-white p-3"><h2 className="font-semibold">Processed preview</h2>{preview?<img src={preview} alt="Processed scan" className="max-h-[520px] w-full object-contain"/>:<p>Processing preview…</p>}<div className="flex flex-wrap gap-2">{filters.map(f=><button key={f.value} disabled={busy} className={button+(active.filter===f.value?' ring-2 ring-blue-600':'')} onClick={()=>patch({filter:f.value})}>{f.label}</button>)}</div><div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={()=>patch({rotation:(active.rotation+90)%360})}>Rotate 90°</button><button className={button} disabled={busy} onClick={remove}>Delete page</button></div></section>
     </div>}
     <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-semibold">Export {pages.length} page(s)</h2><label className="block text-sm">Document name<input className="mt-1 block w-full rounded border p-2" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/></label><div className="flex flex-wrap gap-4"><label className="text-sm">Paper size<select className="ml-2 rounded border p-2" value={paper} disabled={busy} onChange={e=>setPaper(e.target.value)}><option value="original">Original</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="a4">A4</option></select></label><label className="text-sm">Quality<select className="ml-2 rounded border p-2" value={quality} disabled={busy} onChange={e=>setQuality(Number(e.target.value))}><option value=".6">Small</option><option value=".85">Standard</option><option value=".95">High</option></select></label></div><div className="flex flex-wrap gap-2"><button className="rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-40" disabled={busy} onClick={()=>void exportFile('pdf')}>Download PDF</button><button className={button} disabled={busy} onClick={()=>void exportFile('share')}>Share PDF</button><button className={button} disabled={busy} onClick={()=>void exportFile('jpg')}>Download page JPG</button><button className={button} disabled={busy} onClick={()=>void exportFile('original')}>Download original</button></div>{busy&&<p role="status">Preparing document…</p>}</section></>}

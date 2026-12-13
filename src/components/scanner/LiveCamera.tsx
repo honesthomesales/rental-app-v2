@@ -5,9 +5,10 @@ import {detectFrame,type Corners,validCorners} from '@/lib/scanner/image';
 type Capture={file:File;corners:Corners|null};
 const distance=(a:Corners,b:Corners)=>Math.max(...a.map((p,i)=>Math.hypot(p.x-b[i].x,p.y-b[i].y)));
 export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>void;onClose:()=>void}){
- const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),last=useRef<Corners|null>(null),recent=useRef(0),stable=useRef(0),locked=useRef(false);
+ const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),last=useRef<Corners|null>(null),recent=useRef(0),stable=useRef(0),locked=useRef(false),mounted=useRef(false);
  const [outline,setOutline]=useState<Corners|null>(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[ratio,setRatio]=useState(3/4),[capturing,setCapturing]=useState(false),[steady,setSteady]=useState(false);
  useEffect(()=>{
+  mounted.current=true;
   let dead=false,timer:ReturnType<typeof setTimeout>|undefined;
   const small=document.createElement('canvas');
   async function start(){
@@ -37,7 +38,7 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
    }catch(e){if(!dead){setError(e instanceof DOMException&&e.name==='NotAllowedError'?'Camera permission is blocked. Allow camera access in Chrome or use Import photo.':e instanceof Error?e.message:'Camera could not start.');}}
   }
   void start();
-  return()=>{dead=true;if(timer)clearTimeout(timer);stream.current?.getTracks().forEach(t=>t.stop());stream.current=null;};
+  return()=>{dead=true;mounted.current=false;if(timer)clearTimeout(timer);stream.current?.getTracks().forEach(t=>t.stop());stream.current=null;};
  },[]);
  async function capture(){
   const v=video.current;if(!v||!v.videoWidth||locked.current)return;
@@ -48,8 +49,8 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
    const previous=last.current;
    const corners=found&&validCorners(found)?found:previous&&Date.now()-recent.current<250&&stable.current>=2?previous:null;
    const blob=await new Promise<Blob>((resolve,reject)=>frame.toBlob(b=>b?resolve(b):reject(new Error('Camera capture failed')),'image/jpeg',.96));
-   stream.current?.getTracks().forEach(t=>t.stop());onCapture({file:new File([blob],'scan-'+Date.now()+'.jpg',{type:'image/jpeg'}),corners});
-  }catch(e){setError(String(e));locked.current=false;setCapturing(false);}
+   if(!mounted.current)return;stream.current?.getTracks().forEach(t=>t.stop());onCapture({file:new File([blob],'scan-'+Date.now()+'.jpg',{type:'image/jpeg'}),corners});
+  }catch(e){if(mounted.current){setError(String(e));locked.current=false;setCapturing(false);}}
  }
  return <div role="dialog" aria-modal="true" aria-label="Live document camera" className="fixed inset-0 z-[100] flex flex-col bg-black text-white">
   <div className="flex items-center justify-between px-5 py-4"><button type="button" className="min-h-11 rounded-full px-3 text-lg" onClick={onClose}>✕</button><span className="font-semibold tracking-wide">Document camera</span><span className="w-10"/></div>

@@ -143,22 +143,26 @@ export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corn
   }
   let best:Corners|null=null,bestScore=0;
   const queue=new Int32Array(n),seen=new Uint8Array(n);
-  const thresholds=[...new Set([Math.max(8,otsu),Math.min(230,otsu+22),Math.max(8,otsu-22),150,195])];
+  const percentile=(p:number)=>{let sum=0;for(let i=0;i<256;i++){sum+=hist[i];if(sum>=n*p)return i;}return 255;};
+  const thresholds=[...new Set([Math.max(8,otsu),Math.min(245,otsu+22),Math.max(8,otsu-22),150,195,215,Math.max(8,percentile(.75)-6)])];
+  let colorful=0;for(let i=0;i<n;i++)if(chroma[i]>55)colorful++;
+  const modes=colorful>n*.08?[0,1]:[0];
+  const minX=new Int32Array(h),maxX=new Int32Array(h);
   for(const threshold of thresholds){
-    for(const mode of [0,1]){
+    for(const mode of modes){
       seen.fill(0);const qualifies=(i:number)=>lum[i]>threshold&&(mode===0||chroma[i]<55);
       for(let seed=0;seed<n;seed++){
         if(seen[seed]||!qualifies(seed))continue;
         let head=0,tail=1;queue[0]=seed;seen[seed]=1;
-        const minX=new Int32Array(h).fill(w),maxX=new Int32Array(h).fill(-1);
         while(head<tail){
-          const i=queue[head++],x=i%w,y=(i/w)|0;minX[y]=Math.min(minX[y],x);maxX[y]=Math.max(maxX[y],x);
+          const i=queue[head++],x=i%w,y=(i/w)|0;
           if(x>0){const j=i-1;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
           if(x<w-1){const j=i+1;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
           if(y>0){const j=i-w;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
           if(y<h-1){const j=i+w;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
         }
         if(tail<n*.065||tail>n*.93)continue;
+        minX.fill(w);maxX.fill(-1);for(let j=0;j<tail;j++){const i=queue[j],x=i%w,y=(i/w)|0;minX[y]=Math.min(minX[y],x);maxX[y]=Math.max(maxX[y],x);}
         const points:Point[]=[];for(let y=0;y<h;y++)if(maxX[y]>=0){points.push({x:minX[y],y},{x:maxX[y],y});}
         const c=quad(points);if(!c||!validCorners(c))continue;
         const a=area(c);if(a<.10||a>.92||tail/(n*a)<.5||tail/(n*a)>1.22)continue;

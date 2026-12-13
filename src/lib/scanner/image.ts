@@ -308,6 +308,64 @@ function finishEdgeShadows(pixels:ImageData,w:number,h:number){
  }
 }
 
+/**
+ * Final Auto Magic margin cleanup. Detect connected edge-shadow artifacts,
+ * not a fixed border crop. Work at native output resolution to preserve ink.
+ * If a component connects to the interior, or resembles isolated handwriting
+ * or a sharp printed rule rather than a broad shadow, leave it untouched.
+ */
+export function cleanResidualMargins(data:Uint8ClampedArray,w:number,h:number):number{
+ if(w<100||h<100||data.length!==w*h*4)return 0;
+ const n=w*h,gray=new Uint8Array(n),seen=new Uint8Array(n),band=.075;
+ const wx=w-1,hy=h-1,limitX=Math.floor(wx*band),limitY=Math.floor(hy*band);
+ const within=(x:number,y:number)=>x<=limitX||x>=wx-limitX||y<=limitY||y>=hy-limitY;
+ const dark=(i:number)=>gray[i]<247;
+ for(let i=0;i<n;i++)gray[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
+ let removed=0;
+ // A queue is reused for each component, avoiding a full-resolution label map.
+ const queue:number[]=[];
+ function visit(seed:number){
+  if(seen[seed]||!dark(seed))return;
+  queue.length=0;queue.push(seed);seen[seed]=1;
+  let x0=w,x1=0,y0=h,y1=0,grayCount=0,extendsInside=false;
+  const sideCount=[0,0,0,0],minT=[1,1,1,1],maxT=[0,0,0,0],minD=[1,1,1,1],maxD=[0,0,0,0];
+  for(let head=0;head<queue.length;head++){
+   const i=queue[head],x=i%w,y=(i/w)|0,u=x/wx,v=y/hy;
+   x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+   if(gray[i]>65&&gray[i]<238)grayCount++;
+   let side=0,d=v;if(1-v<d){side=1;d=1-v;}if(u<d){side=2;d=u;}if(1-u<d){side=3;d=1-u;}
+   const t=side<2?u:v;sideCount[side]++;minT[side]=Math.min(minT[side],t);maxT[side]=Math.max(maxT[side],t);minD[side]=Math.min(minD[side],d);maxD[side]=Math.max(maxD[side],d);
+   for(let yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){
+    const j=yy*w+xx;if(!dark(j))continue;
+    if(!within(xx,yy)){extendsInside=true;continue;}
+    if(!seen[j]){seen[j]=1;queue.push(j);}
+   }
+  }
+  if(extendsInside||queue.length<3)return;
+  const grayFraction=grayCount/queue.length;
+  let evidence=false;
+  for(let side=0;side<4;side++){
+   if(sideCount[side]<5)continue;
+   const span=maxT[side]-minT[side],depth=maxD[side]-minD[side];
+   // Shadow must have substantial parallel extent and a soft gray transition.
+   // Short marks and sharp isolated rules do not qualify.
+   if(grayFraction>.28&&span>=.07&&minD[side]<.042&&(minD[side]<.009||(span>Math.max(.09,depth*3.5)&&depth>.004)))evidence=true;
+  }
+  // Small clipped corner shadows: require contact with two actual crop edges,
+  // not simply a mark near a corner.
+  const corner=grayFraction>.28&&(x0/wx<.006||1-x1/wx<.006)&&(y0/hy<.006||1-y1/hy<.006)&&(x1-x0+1)<w*.065&&(y1-y0+1)<h*.065;
+  if(!evidence&&!corner)return;
+  for(const i of queue){const p=i*4;data[p]=data[p+1]=data[p+2]=255;removed++;}
+ }
+ // Only seed the margin; flood fill checks all connected neighboring pixels
+ // and refuses to clean anything that runs into document content.
+ for(let y=0;y<h;y++){
+  if(y<=limitY||y>=hy-limitY){for(let x=0;x<w;x++)visit(y*w+x);}
+  else{for(let x=0;x<=limitX;x++)visit(y*w+x);for(let x=wx-limitX;x<w;x++)visit(y*w+x);}
+ }
+ return removed;
+}
+
 export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
@@ -400,6 +458,8 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       }
     }
   }
+  // Final touch: remove only classified margin artifacts, after all enhancement.
+  if(filter==='magic'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005))cleanResidualMargins(pixels.data,out.width,out.height);
   oc.putImageData(pixels,0,0);
   const turn=((rotation%360)+360)%360;if(!turn&&!adjustments.straighten)return out;
   const rotated=document.createElement('canvas');

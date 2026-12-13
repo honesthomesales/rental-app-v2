@@ -7,6 +7,7 @@ import {
   BuildingOfficeIcon, 
   UsersIcon, 
   DocumentTextIcon,
+  CameraIcon,
   CurrencyDollarIcon, 
   ChartBarIcon,
   Bars3Icon,
@@ -29,6 +30,7 @@ const navigation = [
   { name: 'Leases', href: '/leases', icon: DocumentTextIcon },
   // Compact nav label prevents horizontal menu scroll; page title remains Deals slash Docs.
   { name: 'Deals/Docs', href: '/deals-docs?view=deals', icon: ShoppingBagIcon },
+  { name: 'Scanner', href: '/scanner', icon: CameraIcon },
   { name: 'Payments', href: '/payments', icon: CurrencyDollarIcon },
   { name: 'Tenant Accounts', href: '/tenant-accounts?view=late', icon: ExclamationTriangleIcon },
   { name: 'Expenses', href: '/expenses', icon: ReceiptPercentIcon },

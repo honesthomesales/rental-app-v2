@@ -53,10 +53,10 @@ function ScannerWorkspace({owner,cloudEnabled}:{owner:string;cloudEnabled:boolea
       if(pages.length+added.length>=50){setError('Maximum 50 pages per document.');break;}
       const source=URL.createObjectURL(f);urls.current.add(source);
       try{await loadImage(source);}catch{URL.revokeObjectURL(source);urls.current.delete(source);setError('One image could not be decoded. Convert HEIC or unsupported images to JPEG first.');continue;}
-      const detected=liveCorners||await autoCorners(source).catch(()=>null);
+      const detected=liveCorners!==undefined?liveCorners:await autoCorners(source).catch(()=>null);
       added.push({id:crypto.randomUUID(),source,corners:detected||fullCorners.map(p=>({...p})) as Corners,filter:'magic',rotation:0,adjustments:{...defaultAdjustments}});
     }
-    setPages(p=>{const i=insertAfter?p.findIndex(x=>x.id===selected):-1;return i>=0?[...p.slice(0,i+1),...added,...p.slice(i+1)]:[...p,...added];});if(added.length){setSelected(added[added.length-1].id);const found=added[added.length-1].corners.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005);setAdvanced(false);if(!found)setNotice('Edges were not confidently detected. Review the full image or tap Adjust crop.');}}finally{setBusy(false);}
+    setPages(p=>{const i=insertAfter?p.findIndex(x=>x.id===selected):-1;return i>=0?[...p.slice(0,i+1),...added,...p.slice(i+1)]:[...p,...added];});if(added.length){setSelected(added[added.length-1].id);const found=added[added.length-1].corners.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005);setAdvanced(false);if(!found){setAdvanced(true);setNotice('The camera could not confirm all four edges. The original photo was kept without perspective distortion. Adjust the crop or retake.');}}}finally{setBusy(false);}
   }
   function patch(change:Partial<ScanPage>){setPrepared(null);setOcrText('');setNotice('');setPages(p=>p.map(v=>v.id===selected?{...v,...change}:v));}
   function remove(){if(!active)return;setPrepared(null);setOcrText('');setNotice('');const rest=pages.filter(p=>p.id!==selected);URL.revokeObjectURL(active.source);urls.current.delete(active.source);setPages(rest);setSelected(rest[0]?.id||'');}

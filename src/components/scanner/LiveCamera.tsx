@@ -23,9 +23,9 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
       setRatio(v.videoWidth/v.videoHeight);setReady(true);
       if(!locked.current){
        try{
-        const found=detectFrame(v,v.videoWidth,v.videoHeight,small,240);
+        const found=detectFrame(v,v.videoWidth,v.videoHeight,small,192);
         if(found){
-         const prev=last.current,close=prev&&distance(prev,found)<.055;
+         const prev=last.current,close=prev&&distance(prev,found)<.035;
          stable.current=close?stable.current+1:0;
          const smooth=close?found.map((p,i)=>({x:prev![i].x*.3+p.x*.7,y:prev![i].y*.3+p.y*.7})) as Corners:found;
          last.current=smooth;recent.current=Date.now();setOutline(smooth);setSteady(stable.current>=2);
@@ -33,7 +33,7 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
        }catch{last.current=null;setOutline(null);setSteady(false);}
       }
      }
-     timer=setTimeout(tick,140);
+     timer=setTimeout(tick,110);
     }tick();
    }catch(e){if(!dead){setError(e instanceof DOMException&&e.name==='NotAllowedError'?'Camera permission is blocked. Allow camera access in Chrome or use Import photo.':e instanceof Error?e.message:'Camera could not start.');}}
   }
@@ -45,9 +45,10 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
   locked.current=true;setCapturing(true);
   try{
    const frame=document.createElement('canvas');frame.width=v.videoWidth;frame.height=v.videoHeight;frame.getContext('2d')!.drawImage(v,0,0);
-   const found=detectFrame(frame,frame.width,frame.height,document.createElement('canvas'),420);
+   const found=detectFrame(frame,frame.width,frame.height,document.createElement('canvas'),240);
    const previous=last.current;
-   const corners=found&&validCorners(found)?found:previous&&Date.now()-recent.current<250&&stable.current>=2?previous:null;
+   // Never warp from a stale outline or an unstable/conflicting detection.
+   const corners=found&&previous&&validCorners(found)&&Date.now()-recent.current<500&&stable.current>=2&&distance(found,previous)<.065?found:null;
    const blob=await new Promise<Blob>((resolve,reject)=>frame.toBlob(b=>b?resolve(b):reject(new Error('Camera capture failed')),'image/jpeg',.96));
    if(!mounted.current)return;stream.current?.getTracks().forEach(t=>t.stop());onCapture({file:new File([blob],'scan-'+Date.now()+'.jpg',{type:'image/jpeg'}),corners});
   }catch(e){if(mounted.current){setError(String(e));locked.current=false;setCapturing(false);}}
@@ -64,7 +65,7 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
    </div>
   </div>
   <div className="flex shrink-0 flex-col items-center gap-3 px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3">
-   <p aria-live="polite" className="text-center text-sm">{error?'Close and use Import photo.':capturing?'Cleaning document…':steady?'Edges detected — tap to scan':outline?'Hold steady…':ready?'Fit the whole document in view':'Starting camera…'}</p>
+   <p aria-live="polite" className="text-center text-sm">{error?'Close and use Import photo.':capturing?'Cleaning document…':steady?'Edges detected — tap to scan':outline?'Hold steady…':ready?'Center all four paper edges in view':'Starting camera…'}</p>
    <button type="button" aria-label="Capture document" disabled={!ready||capturing||!!error} onClick={()=>void capture()} className="h-[72px] w-[72px] rounded-full border-4 border-white bg-white/90 ring-2 ring-white ring-offset-4 ring-offset-black disabled:opacity-30"/>
    <p className="text-xs text-white/65">Auto crop · perspective correction · clean paper</p>
   </div>

@@ -101,7 +101,7 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
 }
 
 /** Multi-threshold document detector. Finds convex paper contours and scores actual boundary evidence. */
-export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
+function detectContour(data:Uint8ClampedArray,w:number,h:number):Corners|null{
   if(w<16||h<16)return null;
   const n=w*h,lum=new Uint8Array(n),chroma=new Uint8Array(n),hist=new Uint32Array(256);
   for(let i=0;i<n;i++){const r=data[i*4],g=data[i*4+1],b=data[i*4+2];lum[i]=Math.round(.299*r+.587*g+.114*b);chroma[i]=Math.max(r,g,b)-Math.min(r,g,b);hist[lum[i]]++;}
@@ -174,6 +174,93 @@ export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corn
   }
   return best;
 }
+
+type BoundaryLine={s:number;t:number;score:number};
+/** Independent line-based rectangle finder. Textured surroundings are not treated as paper. */
+export function detectDocumentLines(data:Uint8ClampedArray,w:number,h:number):{corners:Corners;score:number}|null{
+  if(w<30||h<30)return null;
+  const cx=(w-1)/2,cy=(h-1)/2,n=w*h,channels=[new Float32Array(n),new Float32Array(n),new Float32Array(n)];
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;for(let k=0;k<3;k++){let s=0;for(let yy=-1;yy<=1;yy++)for(let xx=-1;xx<=1;xx++)s+=data[((y+yy)*w+x+xx)*4+k];channels[k][i]=s/9;}}
+  const pixel=(x:number,y:number)=>Math.max(1,Math.min(h-2,Math.round(y)))*w+Math.max(1,Math.min(w-2,Math.round(x)));
+  const contrast=(x:number,y:number,nx:number,ny:number)=>{
+    const a=pixel(x+nx*3,y+ny*3),b=pixel(x-nx*3,y-ny*3),c=pixel(x+nx*1.3,y+ny*1.3),d=pixel(x-nx*1.3,y-ny*1.3);
+    let sum=0,near=0;for(let k=0;k<3;k++){sum+=(channels[k][a]-channels[k][b])**2;near+=(channels[k][c]-channels[k][d])**2;}
+    return Math.sqrt(sum/3)*.45+Math.sqrt(near/3)*.55;
+  };
+  function candidates(horizontal:boolean,positive:boolean):BoundaryLine[]{
+    const out:BoundaryLine[]=[],extent=horizontal?h:w,across=horizontal?w:h,center=horizontal?cy:cx,mid=(across-1)/2;
+    for(let s=-.65;s<=.651;s+=.065){
+      const inv=1/Math.hypot(1,s),nx=horizontal?-s*inv:inv,ny=horizontal?inv:-s*inv;
+      for(let t=8;t<extent-8;t+=2){
+        if(positive?t<center+extent*.07:t>center-extent*.07)continue;
+        let sum=0,hits=0,valid=0;
+        for(let a=across*.23;a<across*.78;a+=4){const b=t+s*(a-mid),x=horizontal?a:b,y=horizontal?b:a;if(x<5||x>w-6||y<5||y>h-6)continue;const d=contrast(x,y,nx,ny);valid++;sum+=Math.min(65,d);if(d>9)hits++;}
+        if(valid<8||hits/valid<.32)continue;
+        out.push({s,t,score:(sum/valid)*(.5+.5*hits/valid)});
+      }
+    }
+    out.sort((a,b)=>b.score-a.score);
+    const chosen:BoundaryLine[]=[];for(const l of out){if(chosen.some(q=>Math.abs(q.t-l.t)<4&&Math.abs(q.s-l.s)<.16))continue;chosen.push(l);if(chosen.length===10)break;}return chosen;
+  }
+  const top=candidates(true,false),bottom=candidates(true,true),left=candidates(false,false),right=candidates(false,true);
+  function intersect(a:BoundaryLine,b:BoundaryLine):Point{const x=(b.t+b.s*(a.t-a.s*cx-cy))/(1-b.s*a.s);return{x,y:a.t+a.s*(x-cx)};}
+  function evidence(a:Point,b:Point){
+    const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy),nx=-dy/len,ny=dx/len;let hits=0,score=0;
+    for(let j=1;j<=15;j++){const x=a.x+dx*j/16,y=a.y+dy*j/16,d=contrast(x,y,nx,ny);if(d>8)hits++;score+=Math.min(55,d);}
+    return{coverage:hits/15,strength:score/15};
+  }
+  const cross=(a:Point,b:Point,c:Point)=>(b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x);
+  function texture(c:Point[]){
+    const values:number[][]=[];
+    for(let y=1;y<=6;y++)for(let x=1;x<=5;x++){const u=x/6,v=y/7,a=c[0],b=c[1],d=c[2],e=c[3];const i=pixel((a.x*(1-u)+b.x*u)*(1-v)+(e.x*(1-u)+d.x*u)*v,(a.y*(1-u)+b.y*u)*(1-v)+(e.y*(1-u)+d.y*u)*v);values.push(channels.map(ch=>ch[i]));}
+    const med=[0,1,2].map(k=>values.map(v=>v[k]).sort((a,b)=>a-b)[15]);let sum=0,count=0;
+    for(const v of values){const d=Math.sqrt(v.reduce((s,x,k)=>s+(x-med[k])**2,0)/3);sum+=Math.min(50,d);if(d<25)count++;}
+    return {uniform:count/values.length,deviation:sum/values.length};
+  }
+  let best:Point[]|null=null,score=-Infinity;
+  for(const t of top)for(const b of bottom)for(const l of left)for(const r of right){
+    const c=[intersect(t,l),intersect(t,r),intersect(b,r),intersect(b,l)];
+    if(c.some(p=>p.x<4||p.y<4||p.x>w-5||p.y>h-5))continue;
+    if(c.some((p,i)=>cross(p,c[(i+1)%4],c[(i+2)%4])<w*h*.035))continue;
+    const lengths=c.map((p,i)=>Math.hypot(p.x-c[(i+1)%4].x,p.y-c[(i+1)%4].y));
+    const a=Math.abs(c.reduce((s,p,i)=>s+p.x*c[(i+1)%4].y-p.y*c[(i+1)%4].x,0))/2/(w*h);
+    if(a<.12||a>.86)continue;
+    const ratio=(lengths[0]+lengths[2])/(lengths[1]+lengths[3]);
+    if(ratio<.43||ratio>2.1||Math.min(lengths[0],lengths[2])/Math.max(lengths[0],lengths[2])<.58||Math.min(lengths[1],lengths[3])/Math.max(lengths[1],lengths[3])<.58)continue;
+    const e=c.map((p,i)=>evidence(p,c[(i+1)%4]));if(e.some(v=>v.coverage<.4))continue;
+    const tex=texture(c);if(tex.uniform<.66)continue;
+    const sc=(t.score+b.score+l.score+r.score)/260*.28+e.reduce((s,v)=>s+v.strength/55,0)/4*.32+Math.min(...e.map(v=>v.coverage))*.20+tex.uniform*.32+Math.sqrt(a)*.10-Math.abs(t.s-b.s)*.08-Math.abs(l.s-r.s)*.08-tex.deviation*.003;
+    if(sc>score){score=sc;best=c;}
+  }
+  if(!best||score<.86)return null;
+  const corners=best.map(p=>({x:p.x/(w-1),y:p.y/(h-1)})) as Corners;
+  return validCorners(corners)?{corners,score}:null;
+}
+function cornerGap(a:Corners,b:Corners){return Math.max(...a.map((p,i)=>Math.hypot(p.x-b[i].x,p.y-b[i].y)));}
+function plausiblePaper(c:Corners,w:number,h:number){
+  const v=c.map((p,i)=>({x:(c[(i+1)%4].x-p.x)*w,y:(c[(i+1)%4].y-p.y)*h}));
+  const lens=v.map(p=>Math.hypot(p.x,p.y));
+  if(Math.min(lens[0],lens[2])/Math.max(lens[0],lens[2])<.62||Math.min(lens[1],lens[3])/Math.max(lens[1],lens[3])<.62)return false;
+  for(let i=0;i<2;i++){const d=(v[i].x*v[i+2].x+v[i].y*v[i+2].y)/(lens[i]*lens[i+2]);if(d>-.86)return false;}
+  return c.every((p,i)=>{const q=c[(i+1)%4];return (q.x-p.x)*(.5-p.y)-(q.y-p.y)*(.5-p.x)>0;});
+}
+/** Prefer independent agreement. Otherwise use a strong line fit or reject implausible contours. */
+export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
+  const contour=detectContour(data,w,h);
+  // Bound the line search resolution, even when detecting a full-resolution capture.
+  const scale=Math.min(1,192/Math.max(w,h)),sw=Math.max(1,Math.round(w*scale)),sh=Math.max(1,Math.round(h*scale));
+  let reduced=data;
+  if(sw!==w||sh!==h){reduced=new Uint8ClampedArray(sw*sh*4);for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){const j=(Math.min(h-1,Math.round(y*(h-1)/Math.max(1,sh-1)))*w+Math.min(w-1,Math.round(x*(w-1)/Math.max(1,sw-1))))*4,i=(y*sw+x)*4;for(let k=0;k<4;k++)reduced[i+k]=data[j+k];}}
+  const line=detectDocumentLines(reduced,sw,sh);
+  if(line){
+    if(contour&&plausiblePaper(contour,w,h)&&cornerGap(contour,line.corners)<.045)return contour;
+    // A small safety margin preserves text near paper edges.
+    const center={x:line.corners.reduce((s,p)=>s+p.x,0)/4,y:line.corners.reduce((s,p)=>s+p.y,0)/4};
+    return line.corners.map(p=>({x:Math.max(0,Math.min(1,center.x+(p.x-center.x)*1.025)),y:Math.max(0,Math.min(1,center.y+(p.y-center.y)*1.025))})) as Corners;
+  }
+  return contour&&plausiblePaper(contour,w,h)?contour:null;
+}
+
 export function detectFrame(source:CanvasImageSource,width:number,height:number,canvas:HTMLCanvasElement,maxSide=280):Corners|null{
   if(!width||!height)return null;
   const scale=Math.min(1,maxSide/Math.max(width,height)),w=Math.max(16,Math.round(width*scale)),h=Math.max(16,Math.round(height*scale));

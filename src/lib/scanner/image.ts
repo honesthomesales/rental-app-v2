@@ -276,6 +276,38 @@ function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
  ctx.putImageData(pixels,0,0);return out;
 }
 
+/** Local directional paper-level estimate. Unlike global whitening, this
+ * follows broad edge shadows without treating individual dark letters as paper.
+ * The operation changes intensity only: no cropping, resampling or erasure. */
+export function edgeShadowLevels(data:Uint8ClampedArray,w:number,h:number):Float32Array{
+ const gray=new Uint8Array(w*h),levels=new Float32Array(w*h).fill(255);
+ for(let i=0;i<gray.length;i++)gray[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
+ const clamp=(v:number,m:number)=>Math.max(0,Math.min(m-1,v));
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1),d=Math.min(u,1-u,v,1-v);if(d>=.14)continue;
+  const horizontal=Math.min(v,1-v)<=Math.min(u,1-u),radius=Math.max(6,Math.round((horizontal?w:h)*.033)),values:number[]=[];
+  for(let cross=-1;cross<=1;cross++)for(let k=-radius;k<=radius;k+=2){const sx=clamp(x+(horizontal?k:cross),w),sy=clamp(y+(horizontal?cross:k),h);values.push(gray[sy*w+sx]);}
+  values.sort((a,b)=>a-b);levels[y*w+x]=values[Math.floor((values.length-1)*.75)];
+ }
+ return levels;
+}
+function finishEdgeShadows(pixels:ImageData,w:number,h:number){
+ const sample=document.createElement('canvas'),scale=Math.min(1,700/Math.max(w,h));sample.width=Math.max(1,Math.round(w*scale));sample.height=Math.max(1,Math.round(h*scale));
+ // Sample the enhanced raster without another full-resolution interpolation.
+ const sw=sample.width,sh=sample.height,ctx=sample.getContext('2d')!,small=ctx.createImageData(sw,sh);
+ for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){const sx=Math.min(w-1,Math.round(x*(w-1)/Math.max(1,sw-1))),sy=Math.min(h-1,Math.round(y*(h-1)/Math.max(1,sh-1))),i=(y*sw+x)*4,j=(sy*w+sx)*4;for(let k=0;k<4;k++)small.data[i+k]=pixels.data[j+k];}
+ const levels=edgeShadowLevels(small.data,sw,sh);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1),d=Math.min(u,1-u,v,1-v);if(d>=.14)continue;
+  const ax=u*(sw-1),ay=v*(sh-1),ix=Math.floor(ax),iy=Math.floor(ay),jx=Math.min(sw-1,ix+1),jy=Math.min(sh-1,iy+1),fx=ax-ix,fy=ay-iy;
+  const bg=(levels[iy*sw+ix]*(1-fx)+levels[iy*sw+jx]*fx)*(1-fy)+(levels[jy*sw+ix]*(1-fx)+levels[jy*sw+jx]*fx)*fy;
+  const weight=Math.max(0,Math.min(1,(.14-d)/.055)),gain=Math.min(2.4,1+weight*(255/Math.max(85,bg)-1));
+  if(gain<=1.012)continue;
+  const i=(y*w+x)*4;
+  for(let k=0;k<3;k++)pixels.data[i+k]=Math.min(255,pixels.data[i+k]*gain);
+ }
+}
+
 export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
@@ -349,6 +381,7 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       pixels.data[i]=clamp(target+(r-brightness)*color);pixels.data[i+1]=clamp(target+(g-brightness)*color);pixels.data[i+2]=clamp(target+(bl-brightness)*color);
     }
   }
+  if(filter==='magic'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005))finishEdgeShadows(pixels,out.width,out.height);
   const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?18:0)};
   if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
     for(let k=0;k<3;k++){
@@ -681,6 +714,32 @@ export function segmentPaper(data:Uint8ClampedArray,w:number,h:number):Corners|n
  return best;
 }
 
+/** A verified longer candidate can rescue a shadow-truncated business sheet.
+ * Do not enlarge a crop simply because it is square: require matching top,
+ * matching side lines and a continuous physical lower boundary. */
+export function preferCompletePaper(base:Corners,alternative:Corners|null,data:Uint8ClampedArray,w:number,h:number):Corners{
+ if(!alternative||!validCorners(alternative))return base;
+ const dist=(a:Point,b:Point)=>Math.hypot((a.x-b.x)*w,(a.y-b.y)*h);
+ const ratio=(c:Corners)=>(dist(c[0],c[1])+dist(c[3],c[2]))/Math.max(1,dist(c[0],c[3])+dist(c[1],c[2]));
+ const r=ratio(base),ar=ratio(alternative);
+ if(r<.85||ar<.55||ar>.95||Math.abs(ar-8.5/11)>=Math.abs(r-8.5/11)-.04)return base;
+ if(Math.hypot(base[0].x-alternative[0].x,base[0].y-alternative[0].y)>.055||Math.hypot(base[1].x-alternative[1].x,base[1].y-alternative[1].y)>.055)return base;
+ for(const [top,bottom] of [[0,3],[1,2]]){
+  const dy=alternative[bottom].y-base[bottom].y;if(dy<.045||dy>.28)return base;
+  const a=alternative[top],b=alternative[bottom],t=(base[bottom].y-a.y)/Math.max(.001,b.y-a.y);
+  if(Math.abs(base[bottom].x-(a.x+(b.x-a.x)*t))>.045)return base;
+ }
+ const sample=(x:number,y:number)=>{const i=(Math.max(0,Math.min(h-1,Math.round(y)))*w+Math.max(0,Math.min(w-1,Math.round(x))))*4;return .299*data[i]+.587*data[i+1]+.114*data[i+2];};
+ let hits=0,valid=0;
+ for(let j=1;j<=19;j++){
+  const t=j/20,a=alternative[3],b=alternative[2],x=(a.x+(b.x-a.x)*t)*(w-1),y=(a.y+(b.y-a.y)*t)*(h-1);
+  if(y<8||y>h-9)continue;valid++;
+  let evidence=false;for(let offset=-Math.round(h*.025);offset<=Math.round(h*.025);offset+=2){if(sample(x,y+offset-3)-sample(x,y+offset+3)>12){evidence=true;break;}}
+  if(evidence)hits++;
+ }
+ return valid>=12&&hits/valid>=.60?alternative:base;
+}
+
 export function detectFrame(source:CanvasImageSource,width:number,height:number,canvas:HTMLCanvasElement,maxSide=280):Corners|null{
   if(!width||!height)return null;
   const scale=Math.min(1,maxSide/Math.max(width,height)),w=Math.max(16,Math.round(width*scale)),h=Math.max(16,Math.round(height*scale));
@@ -691,8 +750,11 @@ export function detectFrame(source:CanvasImageSource,width:number,height:number,
   const limit=maxSide>=280?240:192,ss=Math.min(1,limit/Math.max(w,h));
   let maskPixels=pixels,mw=w,mh=h;
   if(ss<1){mw=Math.max(32,Math.round(w*ss));mh=Math.max(32,Math.round(h*ss));const c=document.createElement('canvas');c.width=mw;c.height=mh;const cx=c.getContext('2d',{willReadFrequently:true})!;cx.drawImage(canvas,0,0,mw,mh);maskPixels=cx.getImageData(0,0,mw,mh).data;}
-  const page=segmentPaper(maskPixels,mw,mh);
+  let page=segmentPaper(maskPixels,mw,mh);
   if(page&&validCorners(page)){
+   if(maxSide>=280){const width=(Math.hypot((page[0].x-page[1].x)*w,(page[0].y-page[1].y)*h)+Math.hypot((page[2].x-page[3].x)*w,(page[2].y-page[3].y)*h))/2,height=(Math.hypot((page[0].x-page[3].x)*w,(page[0].y-page[3].y)*h)+Math.hypot((page[1].x-page[2].x)*w,(page[1].y-page[2].y)*h))/2;
+    if(width/Math.max(1,height)>.85){page=preferCompletePaper(page,traceCenteredPaper(pixels,w,h),pixels,w,h);page=preferCompletePaper(page,detectBrightPaper(pixels,w,h),pixels,w,h);}
+   }
    // Preserve edge ink with a narrow outward margin; the curved-edge pass trims it.
    const center={x:page.reduce((s,p)=>s+p.x,0)/4,y:page.reduce((s,p)=>s+p.y,0)/4};
    return page.map(p=>({x:Math.max(0,Math.min(1,center.x+(p.x-center.x)*1.025)),y:Math.max(0,Math.min(1,center.y+(p.y-center.y)*1.025))})) as Corners;

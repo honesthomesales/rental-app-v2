@@ -1,0 +1,1 @@
+Vendored MIT pdf-lib-encrypt from https://github.com/bodnar777/pdf-lib-encrypt/commit/66edc7f103d2e5256488bb5b3bb8aa0b0a7fcc86; unchanged source. Used only for AES-256 export.

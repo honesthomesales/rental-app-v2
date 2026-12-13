@@ -22,7 +22,7 @@ export async function combinePdfs(files:Blob[],ranges:string[]=[]):Promise<Blob>
   }
   return new Blob([new Uint8Array(await output.save()).buffer],{type:'application/pdf'});
 }
-export async function signPdf(file:Blob,png:string,pageNumber:number,position:'left'|'right',widthRatio:number,dateText:string):Promise<Blob>{
+export async function signPdf(file:Blob,png:string,pageNumber:number,position:'left'|'right',widthRatio:number,dateText:string,custom?:{x:number;y:number}):Promise<Blob>{
   const doc=await PDFDocument.load(await file.arrayBuffer());
   const page=doc.getPages()[pageNumber-1];if(!page)throw new Error('Choose a valid page.');
   if(page.getRotation().angle%360!==0)throw new Error('Signing rotated PDF pages is not yet supported.');
@@ -30,9 +30,9 @@ export async function signPdf(file:Blob,png:string,pageNumber:number,position:'l
   const image=await doc.embedPng(png);
   const scale=Math.min(pw*Math.min(.55,Math.max(.15,widthRatio))/image.width,ph*.18/image.height);
   const width=image.width*scale,height=image.height*scale,margin=Math.min(28,pw*.05,ph*.05);
-  const x=cx+(position==='left'?margin:pw-margin-width),y=cy+margin+(dateText?14:0);
+  const minY=margin+(dateText?14:0),x=cx+(custom?margin+Math.max(0,Math.min(1,custom.x))*(pw-2*margin-width):position==='left'?margin:pw-margin-width),y=cy+(custom?minY+(1-Math.max(0,Math.min(1,custom.y)))*Math.max(0,ph-margin-height-minY):minY);
   page.drawImage(image,{x,y,width,height});
-  if(dateText)page.drawText(dateText,{x,y:cy+margin,size:9});
+  if(dateText)page.drawText(dateText,{x,y:y-12,size:9});
   return new Blob([new Uint8Array(await doc.save()).buffer],{type:'application/pdf'});
 }
 export function downloadBlob(blob:Blob,name:string){

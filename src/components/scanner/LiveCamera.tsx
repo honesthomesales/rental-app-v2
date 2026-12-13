@@ -5,8 +5,10 @@ import {detectFrame,type Corners,validCorners,loadImage} from '@/lib/scanner/ima
 type Capture={file:File;corners:Corners|null};
 const distance=(a:Corners,b:Corners)=>Math.max(...a.map((p,i)=>Math.hypot(p.x-b[i].x,p.y-b[i].y)));
 export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>void;onClose:()=>void}){
+ const stage=useRef<HTMLDivElement>(null);const [stageSize,setStageSize]=useState({w:0,h:0});
  const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),last=useRef<Corners|null>(null),recent=useRef(0),stable=useRef(0),locked=useRef(false),mounted=useRef(false);
  const [outline,setOutline]=useState<Corners|null>(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[ratio,setRatio]=useState(3/4),[capturing,setCapturing]=useState(false),[steady,setSteady]=useState(false);
+ useEffect(()=>{const el=stage.current;if(!el)return;const update=()=>{const r=el.getBoundingClientRect();setStageSize({w:r.width,h:r.height});};update();const observer=new ResizeObserver(update);observer.observe(el);return()=>observer.disconnect();},[]);
  useEffect(()=>{
   mounted.current=true;
   let dead=false,timer:ReturnType<typeof setTimeout>|undefined;
@@ -71,9 +73,9 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
   }catch(e){if(mounted.current){setError(String(e));locked.current=false;setCapturing(false);}}
  }
  return <div role="dialog" aria-modal="true" aria-label="Live document camera" className="fixed inset-0 z-[100] flex flex-col bg-black text-white">
-  <div className="flex items-center justify-between px-5 py-4"><button type="button" className="min-h-11 rounded-full px-3 text-lg" onClick={onClose}>✕</button><span className="font-semibold tracking-wide">Document camera</span><span className="w-10"/></div>
-  <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-1">
-   <div className="relative max-h-full max-w-full" style={{width:'min(100%, calc((100dvh - 180px) * '+ratio+'))',aspectRatio:ratio}}>
+  <div className="flex items-center justify-between px-4 py-2"><button type="button" className="min-h-11 rounded-full px-3 text-lg" onClick={onClose}>✕</button><span className="font-semibold tracking-wide">Document camera</span><span className="w-10"/></div>
+  <div ref={stage} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+   <div className="relative max-h-full max-w-full" style={{width:stageSize.w&&stageSize.h?Math.min(stageSize.w,stageSize.h*ratio):'100%',aspectRatio:ratio}}>
     <video ref={video} muted playsInline autoPlay className="absolute inset-0 h-full w-full object-contain"/>
     {ready&&<svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
      {outline?<><polygon points={outline.map(p=>p.x*1000+','+p.y*1000).join(' ')} fill="rgba(34,197,94,.15)" stroke={steady?'#4ade80':'#facc15'} strokeWidth="5" vectorEffect="non-scaling-stroke"/>{outline.map((p,i)=><circle key={i} cx={p.x*1000} cy={p.y*1000} r="8" fill={steady?'#4ade80':'#facc15'}/>)}</>:<rect x="80" y="80" width="840" height="840" rx="12" fill="none" stroke="#ffffff80" strokeWidth="3" strokeDasharray="16 12"/>}
@@ -81,10 +83,10 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
     {error&&<div className="absolute inset-0 flex items-center justify-center bg-black/80 p-6 text-center"><p role="alert">{error}</p></div>}
    </div>
   </div>
-  <div className="flex shrink-0 flex-col items-center gap-3 px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3">
+  <div className="flex shrink-0 flex-col items-center gap-2 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2">
    <p aria-live="polite" className="text-center text-sm">{error?'Close and use Import photo.':capturing?'Cleaning document…':steady?'Edges detected — tap to scan':outline?'Hold steady…':ready?'Center all four paper edges in view':'Starting camera…'}</p>
    <button type="button" aria-label="Capture document" disabled={!ready||capturing||!!error} onClick={()=>void capture()} className="h-[72px] w-[72px] rounded-full border-4 border-white bg-white/90 ring-2 ring-white ring-offset-4 ring-offset-black disabled:opacity-30"/>
-   <p className="text-xs text-white/65">Auto crop · perspective correction · clean paper</p>
+   
   </div>
  </div>;
 }

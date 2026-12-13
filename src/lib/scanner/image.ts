@@ -136,26 +136,114 @@ export function coherentPaperBow(top:number[]|null,bottom:number[]|null):number{
  if(a.amplitude*b.amplitude>=0||Math.min(Math.abs(a.amplitude),Math.abs(b.amplitude))<.009||Math.abs(a.amplitude+b.amplitude)>.018||Math.max(a.error,b.error)>.009)return 0;
  return Math.max(-.035,Math.min(.035,(a.amplitude-b.amplitude)/2));
 }
+
+// Text-line constrained rectification. Original implementation inspired by
+// Kim, Koo & Cho, Pattern Recognition 48 (2015), DOI 10.1016/j.patcog.2015.04.026.
+// Fit a bounded smooth displacement to measured text, not to paper edges.
+export type TextLine=Point[];
+export type TextWarp={coeff:number[];before:number;after:number;lines:number};
+function solveSystem(m:number[][]):number[]|null{
+ const n=m.length;
+ for(let i=0;i<n;i++){
+  let r=i;for(let j=i+1;j<n;j++)if(Math.abs(m[j][i])>Math.abs(m[r][i]))r=j;
+  [m[i],m[r]]=[m[r],m[i]];const q=m[i][i];if(Math.abs(q)<1e-10)return null;
+  for(let j=i;j<=n;j++)m[i][j]/=q;
+  for(let k=0;k<n;k++)if(k!==i){const v=m[k][i];for(let j=i;j<=n;j++)m[k][j]-=v*m[i][j];}
+ }
+ return m.map(r=>r[n]);
+}
+function textBasis(x:number,y:number){const u=2*x-1,v=y-.5;return[u,u*u,u*u*u,u*v,u*u*v,u*u*u*v];}
+export function textDisplacement(c:number[],x:number,y:number){
+ const u=2*x-1,v=y-.5;return c[0]*u+c[1]*u*u+c[2]*u*u*u+c[3]*u*v+c[4]*u*u*v+c[5]*u*u*u*v;
+}
+export function fitTextWarp(lines:TextLine[]):TextWarp|null{
+ const usable=lines.filter(l=>l.length>=10&&l[l.length-1].x-l[0].x>=.13);
+ if(usable.length<6||usable.filter(l=>l[l.length-1].x-l[0].x>.36).length<2)return null;
+ const groups=usable.map(l=>{
+  const y=l.reduce((s,p)=>s+p.y,0)/l.length,bs=l.map(p=>textBasis(p.x,y)),mean=bs[0].map((_,i)=>bs.reduce((s,b)=>s+b[i],0)/bs.length),weight=Math.min(1,(l[l.length-1].x-l[0].x)/.35);
+  return l.map((p,i)=>({b:bs[i].map((v,j)=>v-mean[j]),d:p.y-y,weight}));
+ });
+ if(Math.max(...usable.map(l=>l[0].y))-Math.min(...usable.map(l=>l[0].y))<.2)return null;
+ type R=typeof groups[number][number];
+ function fit(rows:R[]){
+  let c=Array(6).fill(0) as number[];
+  for(let iteration=0;iteration<5;iteration++){
+   const m=Array.from({length:6},(_,i)=>Array.from({length:7},(_,j)=>i===j?[.01,.02,.12,.2,.4,.7][i]:0));
+   for(const r of rows){const error=r.d-r.b.reduce((s,v,i)=>s+v*c[i],0),w=r.weight*Math.min(1,.003/Math.max(.0001,Math.abs(error)));for(let i=0;i<6;i++){for(let j=0;j<6;j++)m[i][j]+=w*r.b[i]*r.b[j];m[i][6]+=w*r.b[i]*r.d;}}
+   const next=solveSystem(m);if(!next)return null;c=next;
+  }return c;
+ }
+ const error=(r:R[],c:number[])=>Math.sqrt(r.reduce((s,v)=>s+v.weight*Math.min(.025,Math.abs(v.d-v.b.reduce((a,q,i)=>a+q*c[i],0)))**2,0)/r.reduce((s,v)=>s+v.weight,0));
+ const zero=Array(6).fill(0) as number[],rows=groups.flat(),before=error(rows,zero);
+ if(before<.0028)return null; // already straight at document scale
+ // Hold out entire lines rather than random pixels to catch overfitting.
+ const train=groups.filter((_,i)=>i%4!==0).flat(),hold=groups.filter((_,i)=>i%4===0).flat(),trial=fit(train);
+ if(!trial||error(hold,trial)>error(hold,zero)*.88)return null;
+ const coeff=fit(rows);if(!coeff)return null;
+ const after=error(rows,coeff);if(after>before*.78||before-after<.0007)return null;
+ for(let j=0;j<=10;j++)for(let i=0;i<=20;i++){
+  const x=i/20,y=j/10;
+  if(Math.abs(textDisplacement(coeff,x,y))>.065||Math.abs(textDisplacement(coeff,x,1)-textDisplacement(coeff,x,0))>.10)return null;
+ }
+ return {coeff,before,after,lines:usable.length};
+}
+// Connected-component text extraction, horizontal linking, and robust
+// per-strip text-center samples. No OCR or new text is used to render pixels.
+export function extractTextLines(data:Uint8ClampedArray,w:number,h:number):TextLine[]{
+ if(w<100||h<150)return [];
+ const n=w*h,g=new Uint8Array(n),a=new Uint8Array(n),b=new Uint8Array(n);
+ for(let i=0;i<n;i++)g[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
+ const radius=Math.max(4,Math.round(h*.007));
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){let z=0;for(let j=Math.max(0,x-radius);j<=Math.min(w-1,x+radius);j++)z=Math.max(z,g[y*w+j]);a[y*w+x]=z;}
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){let z=0;for(let j=Math.max(0,y-radius);j<=Math.min(h-1,y+radius);j++)z=Math.max(z,a[j*w+x]);b[y*w+x]=z;}
+ // Smooth the background estimate with a summed-area table.
+ const stride=w+1,integral=new Float64Array((h+1)*stride);
+ for(let y=0;y<h;y++){let sum=0;for(let x=0;x<w;x++){sum+=b[y*w+x];integral[(y+1)*stride+x+1]=sum+integral[y*stride+x+1];}}
+ const mask=new Uint8Array(n),clean=new Uint8Array(n);
+ for(let y=Math.ceil(h*.06);y<h*.94;y++)for(let x=Math.ceil(w*.055);x<w*.945;x++){
+  const l=Math.max(0,x-radius),r=Math.min(w,x+radius+1),t=Math.max(0,y-radius),d=Math.min(h,y+radius+1);
+  const bg=(integral[d*stride+r]-integral[d*stride+l]-integral[t*stride+r]+integral[t*stride+l])/((r-l)*(d-t));
+  if(bg-g[y*w+x]>Math.max(19,bg*.095))mask[y*w+x]=1;
+ }
+ const queue=new Int32Array(n);
+ function components(input:Uint8Array,visit:(len:number,x0:number,y0:number,x1:number,y1:number)=>void){
+  const seen=new Uint8Array(n);
+  for(let seed=0;seed<n;seed++){
+   if(!input[seed]||seen[seed])continue;let head=0,tail=1,x0=w,x1=0,y0=h,y1=0;queue[0]=seed;seen[seed]=1;
+   while(head<tail){const k=queue[head++],x=k%w,y=(k/w)|0;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+    for(let yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){const j=yy*w+xx;if(input[j]&&!seen[j]){seen[j]=1;queue[tail++]=j;}}
+   }visit(tail,x0,y0,x1,y1);
+  }
+ }
+ components(mask,(len,x0,y0,x1,y1)=>{const ww=x1-x0+1,hh=y1-y0+1;if(hh>=2&&hh<=h*.025&&ww<=w*.12&&len>=3&&len<=1500)for(let j=0;j<len;j++)clean[queue[j]]=1;});
+ // Link nearby characters along their lines. Only original ink contributes
+ // to the observed center positions, not the dilated pixels.
+ const gap=Math.max(3,Math.round(w*.035/2));
+ a.fill(0);b.fill(0);
+ for(let y=0;y<h;y++){let active=0;for(let x=0;x<w;x++){if(x===0){for(let j=0;j<=Math.min(w-1,gap);j++)active+=clean[y*w+j];}else{if(x+gap<w)active+=clean[y*w+x+gap];if(x-gap-1>=0)active-=clean[y*w+x-gap-1];}a[y*w+x]=active?1:0;}}
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++)b[y*w+x]=a[y*w+x]||(y>0?a[(y-1)*w+x]:0)||(y+1<h?a[(y+1)*w+x]:0)?1:0;
+ const lines:TextLine[]=[];
+ components(b,(len,x0,y0,x1,y1)=>{
+  const ww=x1-x0+1,hh=y1-y0+1;if(ww<w*.16||hh>h*.08||ww/hh<2.5)return;
+  const step=Math.max(6,Math.round(w*.012)),bins=Array.from({length:Math.ceil(ww/step)},()=>({xs:0,ys:[] as number[]}));
+  for(let j=0;j<len;j++){const k=queue[j];if(!clean[k])continue;const x=k%w,y=(k/w)|0,bin=bins[Math.floor((x-x0)/step)];bin.xs+=x;bin.ys.push(y);}
+  const pts=bins.filter(v=>v.ys.length>=3).map(v=>{v.ys.sort((a,b)=>a-b);return{x:v.xs/v.ys.length/(w-1),y:v.ys[Math.floor(v.ys.length/2)]/(h-1)};});
+  if(pts.length<10)return;
+  const m=Array.from({length:3},()=>[0,0,0,0]);
+  for(const p of pts){const v=[1,p.x,p.x*p.x];for(let i=0;i<3;i++){for(let j=0;j<3;j++)m[i][j]+=v[i]*v[j];m[i][3]+=v[i]*p.y;}}
+  const c=solveSystem(m);if(!c)return;
+  const residual=(p:Point)=>Math.abs(p.y-(c[0]+c[1]*p.x+c[2]*p.x*p.x));
+  const errs=pts.map(residual).sort((a,b)=>a-b);if(errs[Math.floor(errs.length/2)]>.0055)return;
+  const filtered=pts.filter(p=>residual(p)<.008);if(filtered.length>=10)lines.push(filtered);
+ });
+ return lines.sort((a,b)=>a[0].y-b[0].y).slice(0,160);
+}
+
 function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
  const w=out.width,h=out.height,scale=Math.min(1,420/Math.max(w,h)),small=document.createElement('canvas');small.width=Math.max(16,Math.round(w*scale));small.height=Math.max(16,Math.round(h*scale));
  const sc=small.getContext('2d',{willReadFrequently:true})!;
  const read=()=>{sc.drawImage(out,0,0,small.width,small.height);return sc.getImageData(0,0,small.width,small.height).data;};
  let sample=read();
- const bow=coherentPaperBow(fitPaperEdge(sample,small.width,small.height,0),fitPaperEdge(sample,small.width,small.height,1));
- if(Math.abs(bow)>.008){
-  // One smooth vertical displacement field, never independent pixel-column
-  // stretching. Fade toward horizontal margins to stay inside the source.
-  const src=out.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,w,h).data;
-  const result=document.createElement('canvas');result.width=w;result.height=h;const ctx=result.getContext('2d')!,pixels=ctx.createImageData(w,h);
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-   const u=x/Math.max(1,w-1),v=y/Math.max(1,h-1);
-   const fade=Math.min(1,v/.10,(1-v)/.10);
-   const sy=Math.max(0,Math.min(h-1,y+bow*4*u*(1-u)*fade*(h-1))),iy=Math.floor(sy),jy=Math.min(h-1,iy+1),f=sy-iy,i=(y*w+x)*4;
-   for(let k=0;k<3;k++)pixels.data[i+k]=src[(iy*w+x)*4+k]*(1-f)+src[(jy*w+x)*4+k]*f;
-   pixels.data[i+3]=255;
-  }
-  ctx.putImageData(pixels,0,0);out=result;sample=read();
- }
  // Clean residual outside-paper strips separately. Do not stretch letters
  // or signatures to match irregular edges. Only whiten boundary-connected
  // dark/color-discontinuous pixels, inside a narrow verified margin.
@@ -191,7 +279,8 @@ function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
 export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
-  const scale=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
+  const extent=Math.max(.35,Math.min(1,Math.max(...c.map(p=>p.x))-Math.min(...c.map(p=>p.x)),Math.max(...c.map(p=>p.y))-Math.min(...c.map(p=>p.y))));
+  const scale=Math.min(1,Math.min(4200,maxSide/extent)/Math.max(image.naturalWidth,image.naturalHeight));
   const src=document.createElement('canvas');src.width=Math.max(1,Math.round(image.naturalWidth*scale));src.height=Math.max(1,Math.round(image.naturalHeight*scale));
   const sc=src.getContext('2d',{willReadFrequently:true})!;sc.drawImage(image,0,0,src.width,src.height);
   const data=sc.getImageData(0,0,src.width,src.height).data;
@@ -199,11 +288,15 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   let out=document.createElement('canvas');
   out.width=Math.max(1,Math.round(Math.max(dist(c[0],c[1]),dist(c[3],c[2]))));
   out.height=Math.max(1,Math.round(Math.max(dist(c[0],c[3]),dist(c[1],c[2]))));
+  const outputScale=Math.min(1,maxSide/Math.max(out.width,out.height));out.width=Math.max(1,Math.round(out.width*outputScale));out.height=Math.max(1,Math.round(out.height*outputScale));
   let oc=out.getContext('2d',{willReadFrequently:true})!;let pixels=oc.createImageData(out.width,out.height);
   const clamp=(n:number)=>Math.min(255,Math.max(0,n));
   const map=projector(c);
+  function raster(coeff:number[]|null){
   for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
-    const p=map((x+.5)/out.width,(y+.5)/out.height);
+    const u=(x+.5)/out.width,v=(y+.5)/out.height;
+    const offset=coeff?textDisplacement(coeff,u,v)*Math.min(1,v/.075,(1-v)/.075):0;
+    const p=map(u,Math.max(0,Math.min(1,v+offset)));
     const sx=Math.max(0,Math.min(src.width-1,p.x*(src.width-1))),sy=Math.max(0,Math.min(src.height-1,p.y*(src.height-1)));
     const ix=Math.floor(sx),iy=Math.floor(sy),jx=Math.min(ix+1,src.width-1),jy=Math.min(iy+1,src.height-1),fx=sx-ix,fy=sy-iy;
     const sample=(k:number)=> (data[(iy*src.width+ix)*4+k]*(1-fx)+data[(iy*src.width+jx)*4+k]*fx)*(1-fy)+(data[(jy*src.width+ix)*4+k]*(1-fx)+data[(jy*src.width+jx)*4+k]*fx)*fy;
@@ -214,22 +307,34 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
     if(filter==='color'){r=clamp((r-128)*1.18+140);g=clamp((g-128)*1.18+140);b=clamp((b-128)*1.18+140);}
     const i=(y*out.width+x)*4;pixels.data[i]=r;pixels.data[i+1]=g;pixels.data[i+2]=b;pixels.data[i+3]=255;
   }
+  }
+  raster(null);
   // Curved-edge correction is limited to confirmed document crops, not entire unrecognized photos.
   if(filter==='magic'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005)){
-    oc.putImageData(pixels,0,0);out=flattenPaper(out);oc=out.getContext('2d',{willReadFrequently:true})!;pixels=oc.getImageData(0,0,out.width,out.height);
+    oc.putImageData(pixels,0,0);
+    const analysis=document.createElement('canvas'),scale=Math.min(1,1200/Math.max(out.width,out.height));analysis.width=Math.max(1,Math.round(out.width*scale));analysis.height=Math.max(1,Math.round(out.height*scale));
+    const ac=analysis.getContext('2d',{willReadFrequently:true})!;ac.drawImage(out,0,0,analysis.width,analysis.height);
+    const model=fitTextWarp(extractTextLines(ac.getImageData(0,0,analysis.width,analysis.height).data,analysis.width,analysis.height));
+    if(model){raster(model.coeff);oc.putImageData(pixels,0,0);}
+    out=flattenPaper(out);oc=out.getContext('2d',{willReadFrequently:true})!;pixels=oc.getImageData(0,0,out.width,out.height);
   }
   if(filter==='magic'){
     // Estimate low-frequency illumination from a downsampled, blurred copy.
-    const small=document.createElement('canvas');const grid=40;small.width=grid;small.height=grid;
-    oc.putImageData(pixels,0,0);
-    const bg=small.getContext('2d')!;bg.drawImage(out,0,0,grid,grid);
-    const raw=bg.getImageData(0,0,grid,grid).data,light=new Float32Array(grid*grid*3);
+    const grid=40,background=new Float32Array(grid*grid*3),light=new Float32Array(grid*grid*3);
     for(let by=0;by<grid;by++)for(let bx=0;bx<grid;bx++){
-      const white=[0,0,0];
-      for(let j=Math.max(0,by-2);j<=Math.min(grid-1,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(grid-1,bx+2);k++){
-        const z=(j*grid+k)*4;for(let k=0;k<3;k++)white[k]=Math.max(white[k],raw[z+k]);
+      const samples:{r:number;g:number;b:number;l:number}[]=[];
+      for(let j=0;j<8;j++)for(let k=0;k<8;k++){
+        const x=Math.min(out.width-1,Math.floor((bx+(k+.5)/8)*out.width/grid)),y=Math.min(out.height-1,Math.floor((by+(j+.5)/8)*out.height/grid)),i=(y*out.width+x)*4;
+        const r=pixels.data[i],g=pixels.data[i+1],b=pixels.data[i+2];samples.push({r,g,b,l:.299*r+.587*g+.114*b});
       }
-      for(let k=0;k<3;k++)light[(by*grid+bx)*3+k]=Math.min(3.2,252/Math.max(65,white[k]));
+      samples.sort((a,b)=>a.l-b.l);const upper=samples.slice(45,60),i=(by*grid+bx)*3;
+      for(const [k,ch] of (['r','g','b'] as const).entries()){const v=upper.map(p=>p[ch]).sort((a,b)=>a-b);background[i+k]=v[Math.floor(v.length/2)];}
+    }
+    for(let by=0;by<grid;by++)for(let bx=0;bx<grid;bx++)for(let k=0;k<3;k++){
+      const neighbors:number[]=[];for(let j=Math.max(0,by-1);j<=Math.min(grid-1,by+1);j++)for(let i=Math.max(0,bx-1);i<=Math.min(grid-1,bx+1);i++)neighbors.push(background[(j*grid+i)*3+k]);
+      neighbors.sort((a,b)=>a-b);
+      const white=neighbors[Math.floor(neighbors.length/2)];
+      light[(by*grid+bx)*3+k]=Math.min(3.8,255/Math.max(65,white));
     }
     for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
       const xx=x*(grid-1)/Math.max(1,out.width-1),yy=y*(grid-1)/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
@@ -240,11 +345,11 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       const f1=(light[a+1]*(1-fx)+light[b+1]*fx)*(1-fy)+(light[c+1]*(1-fx)+light[d+1]*fx)*fy;
       const f2=(light[a+2]*(1-fx)+light[b+2]*fx)*(1-fy)+(light[c+2]*(1-fx)+light[d+2]*fx)*fy;
       const r=pixels.data[i]*f0,g=pixels.data[i+1]*f1,bl=pixels.data[i+2]*f2,brightness=.299*r+.587*g+.114*bl,saturation=Math.max(r,g,bl)-Math.min(r,g,bl);
-      const target=brightness>=240?255:brightness>=215?223+(brightness-215)*32/25:brightness>=160?144+(brightness-160)*79/55:brightness>=100?80+(brightness-100)*64/60:brightness*.8,color=saturation>30?1:.55;
+      const target=brightness>=230?255:brightness>=205?185+(brightness-205)*70/25:brightness>=160?112+(brightness-160)*73/45:brightness>=110?55+(brightness-110)*57/50:brightness>=65?20+(brightness-65)*35/45:brightness*20/65,color=saturation>28?1:.35;
       pixels.data[i]=clamp(target+(r-brightness)*color);pixels.data[i+1]=clamp(target+(g-brightness)*color);pixels.data[i+2]=clamp(target+(bl-brightness)*color);
     }
   }
-  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?24:0)};
+  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?18:0)};
   if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
     for(let k=0;k<3;k++){
       let v=(pixels.data[i+k]-128)*(1+a.contrast/100)+128+a.brightness;

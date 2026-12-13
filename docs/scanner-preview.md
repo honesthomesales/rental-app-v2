@@ -1,5 +1,4 @@
-# Scanner development preview
-Isolated branch; no production merge or database migrations authorized.
-Open /scanner on an authenticated preview deployment. Current slice: local photo/import, manual corner crop and perspective warp, basic color/grayscale/BW presets, rotation, append/delete pages, PDF/JPEG/original export, native file share where supported. Drafts are session-only; export before leaving. No uploads, no new dependencies, no financial APIs.
-Not implemented: automatic edge detection, professional shadow/glare correction, OCR, searchable PDFs, signature tools, PDF merge/split/encryption, document library, rental links, offline persistence, and other approved roadmap features.
-Validation required before any merge: full Next build, targeted Jest geometry tests, existing financial regression tests, authenticated preview on Android and iOS, 50-page memory stress test, comparison of output with representative CamScanner scans. Never use production tenant documents in preview without authorization. Verify production deployment commit separately.
+# Scanner release 2
+Adds device library (IndexedDB) with explicit PDF and original photo saves, filename search, PDF import/merge/extract, drawn visual signature with bottom-left/right placement and optional date, and prepared file sharing. No cloud uploads, schema changes, database writes, new dependencies or financial code changes.
+Device library is scoped by authenticated account email within browser origin. Not encrypted; clearing site data may erase it. Download backups. Signatures are not persisted. Signed/merged PDFs are new copies. Encrypted PDFs and rotated page signing are not supported. Browser PDF viewer can print where supported.
+Validation: Vercel build, targeted Jest tests, financial baseline tests, mobile export and device library persistence. Cloud sync, property links, OCR, advanced imaging and secure saved signatures remain separate milestones.

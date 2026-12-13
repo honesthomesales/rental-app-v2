@@ -1,15 +1,15 @@
-export type LocalDocument={owner:string;id:string;name:string;created:string;pdf:Blob;originals:Blob[];ocrText?:string};
+export type LocalDocument={owner:string;id:string;name:string;created:string;pdf:Blob;originals:Blob[];ocrText?:string;cleanedPages?:Blob[]};
 function open():Promise<IDBDatabase>{return new Promise((resolve,reject)=>{
   const request=indexedDB.open('hhs-scanner-local-v1',2);
   request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('documents')){const store=db.createObjectStore('documents',{keyPath:['owner','id']});store.createIndex('owner','owner');}if(!db.objectStoreNames.contains('queue')){const q=db.createObjectStore('queue',{keyPath:['owner','id']});q.createIndex('owner','owner');}};
   request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('Device library unavailable.'));
 });}
-export async function saveLocalDocument(owner:string,name:string,pdf:Blob,originals:Blob[]=[],ocrText=''):Promise<void>{
+export async function saveLocalDocument(owner:string,name:string,pdf:Blob,originals:Blob[]=[],ocrText='',cleanedPages:Blob[]=[]):Promise<string>{
   if(!owner)throw new Error('Sign in again before saving.');
-  const db=await open();try{await new Promise<void>((resolve,reject)=>{
+  const id=crypto.randomUUID();const db=await open();try{await new Promise<void>((resolve,reject)=>{
     const tx=db.transaction('documents','readwrite');tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error||new Error('Unable to save.'));tx.onabort=()=>reject(tx.error||new Error('Save cancelled.'));
-    tx.objectStore('documents').add({owner,id:crypto.randomUUID(),name,created:new Date().toISOString(),pdf,originals,ocrText} satisfies LocalDocument);
-  });}finally{db.close();}
+    tx.objectStore('documents').add({owner,id,name,created:new Date().toISOString(),pdf,originals,ocrText,cleanedPages} satisfies LocalDocument);
+  });return id;}finally{db.close();}
 }
 export async function listLocalDocuments(owner:string):Promise<LocalDocument[]>{
   if(!owner)return [];const db=await open();try{return await new Promise<LocalDocument[]>((resolve,reject)=>{

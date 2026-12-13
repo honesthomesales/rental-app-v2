@@ -119,7 +119,7 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
     const i=(y*out.width+x)*4;pixels.data[i]=r;pixels.data[i+1]=g;pixels.data[i+2]=b;pixels.data[i+3]=255;
   }
   // Curved-edge correction is limited to confirmed document crops, not entire unrecognized photos.
-  if(filter!=='original'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005)){
+  if(filter==='magic'&&c.some((p,i)=>Math.abs(p.x-fullCorners[i].x)>.005||Math.abs(p.y-fullCorners[i].y)>.005)){
     oc.putImageData(pixels,0,0);out=flattenPaper(out);oc=out.getContext('2d',{willReadFrequently:true})!;pixels=oc.getImageData(0,0,out.width,out.height);
   }
   if(filter==='magic'){
@@ -139,10 +139,13 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       const xx=x*31/Math.max(1,out.width-1),yy=y*31/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
       const bx1=Math.min(31,bx+1),by1=Math.min(31,by+1);
       const i=(y*out.width+x)*4;
-      const normalized=[0,1,2].map(k=>pixels.data[i+k]*((light[(by*32+bx)*3+k]*(1-fx)+light[(by*32+bx1)*3+k]*fx)*(1-fy)+(light[(by1*32+bx)*3+k]*(1-fx)+light[(by1*32+bx1)*3+k]*fx)*fy));
-      const brightness=.299*normalized[0]+.587*normalized[1]+.114*normalized[2],saturation=Math.max(...normalized)-Math.min(...normalized);
-      const target=brightness>220?Math.min(255,220+(brightness-220)*1.35):Math.max(0,(brightness-12)*1.06-8);
-      for(let k=0;k<3;k++)pixels.data[i+k]=clamp(target+(normalized[k]-brightness)*(saturation>24?1:.45));
+      const a=(by*32+bx)*3,b=(by*32+bx1)*3,c=(by1*32+bx)*3,d=(by1*32+bx1)*3;
+      const f0=(light[a]*(1-fx)+light[b]*fx)*(1-fy)+(light[c]*(1-fx)+light[d]*fx)*fy;
+      const f1=(light[a+1]*(1-fx)+light[b+1]*fx)*(1-fy)+(light[c+1]*(1-fx)+light[d+1]*fx)*fy;
+      const f2=(light[a+2]*(1-fx)+light[b+2]*fx)*(1-fy)+(light[c+2]*(1-fx)+light[d+2]*fx)*fy;
+      const r=pixels.data[i]*f0,g=pixels.data[i+1]*f1,bl=pixels.data[i+2]*f2,brightness=.299*r+.587*g+.114*bl,saturation=Math.max(r,g,bl)-Math.min(r,g,bl);
+      const target=brightness>220?Math.min(255,220+(brightness-220)*1.35):Math.max(0,(brightness-12)*1.06-8),color=saturation>24?1:.45;
+      pixels.data[i]=clamp(target+(r-brightness)*color);pixels.data[i+1]=clamp(target+(g-brightness)*color);pixels.data[i+2]=clamp(target+(bl-brightness)*color);
     }
   }
   const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?38:0)};

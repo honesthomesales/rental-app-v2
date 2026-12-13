@@ -90,11 +90,40 @@ export function fitPaperEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2
  if(Math.max(...curve)>.155)return null;
  return curve;
 }
+/** Trace residual background locally, even when only part of a bowed edge is exposed. */
+export function traceResidualEdge(data:Uint8ClampedArray,w:number,h:number,side:0|1|2|3):number[]|null{
+ const horizontal=side<2,depth=horizontal?h:w,span=horizontal?w:h,reverse=side===1||side===3,limit=Math.floor(depth*.10);
+ if(limit<6)return null;
+ const median=(a:number[])=>{a.sort((x,y)=>x-y);const i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
+ const dist=(a:number[],b:number[])=>Math.sqrt(((a[0]-b[0])**2+(a[1]-b[1])**2+(a[2]-b[2])**2)/3);
+ const offsets:number[]=[];
+ for(let i=0;i<65;i++){
+  const s=Math.round(i/64*(span-1)),strip:number[][]=[];
+  for(let d=0;d<Math.ceil(depth*.17)+1;d++){
+   const z=reverse?depth-1-d:d;
+   const ids:number[]=[];for(let a=Math.max(0,s-2);a<=Math.min(span-1,s+2);a++)ids.push((horizontal?z*w+a:a*w+z)*4);
+   strip.push([0,1,2].map(k=>median(ids.map(j=>data[j+k]))));
+  }
+  const avg=(a:number,b:number)=>[0,1,2].map(k=>median(strip.slice(a,b).map(v=>v[k])));
+  const ref=avg(Math.floor(depth*.09),Math.floor(depth*.16));let best=0,offset=0;
+  for(let d=2;d<limit;d++){
+   const inside=avg(d+1,d+5),outside=avg(d-2,d+1),g=dist(inside,outside),di=dist(inside,ref),df=dist(outside,ref)-di;
+   const delta=(inside[0]+inside[1]+inside[2]-outside[0]-outside[1]-outside[2])/3,score=g+df*.5-d*.10;
+   if(g>12&&delta>4&&di<38&&df>6&&score>best){best=score;offset=d;}
+  }
+  offsets.push(offset);
+ }
+ const filtered=offsets.map((_,i)=>median(offsets.slice(Math.max(0,i-2),Math.min(65,i+3))));
+ if(filtered.filter(v=>v>=2).length<5)return null;
+ const supported=filtered.map((v,i)=>v&&filtered.slice(Math.max(0,i-3),Math.min(65,i+4)).filter(x=>x>=2).length<3?0:v);
+ return supported.map(v=>Math.min(.12,Math.max(0,(v+(v>0?1.4:0))/depth)));
+}
+
 function flattenPaper(out:HTMLCanvasElement):HTMLCanvasElement{
  const w=out.width,h=out.height,scale=Math.min(1,360/Math.max(w,h)),small=document.createElement('canvas');small.width=Math.max(16,Math.round(w*scale));small.height=Math.max(16,Math.round(h*scale));
  const sc=small.getContext('2d',{willReadFrequently:true})!;sc.drawImage(out,0,0,small.width,small.height);
  const sample=sc.getImageData(0,0,small.width,small.height).data;
- const curves=([0,1,2,3] as const).map(s=>fitPaperEdge(sample,small.width,small.height,s));
+ const curves=([0,1,2,3] as const).map(s=>traceResidualEdge(sample,small.width,small.height,s)||fitPaperEdge(sample,small.width,small.height,s));
  if(!curves.some(Boolean))return out;
  const value=(curve:number[]|null,t:number)=>{if(!curve)return 0;const x=Math.max(0,Math.min(64,t*64)),i=Math.floor(x);return curve[i]*(1-(x-i))+curve[Math.min(64,i+1)]*(x-i);};
  const src=out.getContext('2d',{willReadFrequently:true})!.getImageData(0,0,w,h).data;

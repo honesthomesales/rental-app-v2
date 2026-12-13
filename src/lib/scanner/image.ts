@@ -1,6 +1,8 @@
 export type Point = { x: number; y: number };
 export type Corners = [Point, Point, Point, Point];
 export type Filter = 'original' | 'color' | 'gray' | 'bw' | 'magic';
+export type Adjustments={brightness:number;contrast:number;sharpness:number;denoise:boolean;glare:boolean;straighten:number};
+export const defaultAdjustments:Adjustments={brightness:0,contrast:0,sharpness:0,denoise:false,glare:false,straighten:0};
 export const fullCorners: Corners = [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
 
 // Project a rectangle onto a convex quadrilateral (normalized source coordinates).
@@ -25,7 +27,7 @@ export function validCorners(c: Corners): boolean {
 export async function loadImage(url: string): Promise<HTMLImageElement> {
   const image=new Image(); image.src=url; await image.decode(); return image;
 }
-export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200):Promise<HTMLCanvasElement>{
+export async function renderScan(url:string,c:Corners,filter:Filter,rotation:number,maxSide=2200,adjustments:Adjustments=defaultAdjustments):Promise<HTMLCanvasElement>{
   if(!validCorners(c)) throw new Error('Adjust corners to form a valid rectangle.');
   const image=await loadImage(url);
   const scale=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
@@ -55,21 +57,44 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
     const small=document.createElement('canvas');small.width=32;small.height=32;
     oc.putImageData(pixels,0,0);
     const bg=small.getContext('2d')!;bg.drawImage(out,0,0,32,32);
-    const raw=bg.getImageData(0,0,32,32).data;
-    for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
-      const bx=Math.min(31,Math.floor(x*32/out.width)),by=Math.min(31,Math.floor(y*32/out.height));
+    const raw=bg.getImageData(0,0,32,32).data,light=new Float32Array(1024);
+    for(let by=0;by<32;by++)for(let bx=0;bx<32;bx++){
       let white=0;
       for(let j=Math.max(0,by-2);j<=Math.min(31,by+2);j++)for(let k=Math.max(0,bx-2);k<=Math.min(31,bx+2);k++){
         const z=(j*32+k)*4;white=Math.max(white,.299*raw[z]+.587*raw[z+1]+.114*raw[z+2]);
       }
-      const i=(y*out.width+x)*4, factor=Math.min(2.2,245/Math.max(100,white));
+      light[by*32+bx]=Math.min(2.2,245/Math.max(100,white));
+    }
+    for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
+      const xx=x*31/Math.max(1,out.width-1),yy=y*31/Math.max(1,out.height-1),bx=Math.floor(xx),by=Math.floor(yy),fx=xx-bx,fy=yy-by;
+      const bx1=Math.min(31,bx+1),by1=Math.min(31,by+1);
+      const factor=(light[by*32+bx]*(1-fx)+light[by*32+bx1]*fx)*(1-fy)+(light[by1*32+bx]*(1-fx)+light[by1*32+bx1]*fx)*fy;
+      const i=(y*out.width+x)*4;
       for(let k=0;k<3;k++)pixels.data[i+k]=clamp((pixels.data[i+k]*factor-128)*1.1+128);
+    }
+  }
+  const a=adjustments;
+  if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
+    for(let k=0;k<3;k++){
+      let v=(pixels.data[i+k]-128)*(1+a.contrast/100)+128+a.brightness;
+      if(a.glare&&v>220)v=220+(v-220)*.75;
+      pixels.data[i+k]=clamp(v);
+    }
+  }
+  if(a.denoise||a.sharpness){
+    const copy=new Uint8ClampedArray(pixels.data),w=out.width,h=out.height;
+    for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+      const i=(y*w+x)*4;
+      for(let k=0;k<3;k++){
+        const p=i+k,v=copy[p],avg=(copy[p-4]+copy[p+4]+copy[p-4*w]+copy[p+4*w])/4;
+        pixels.data[p]=clamp(v+(a.denoise&&Math.abs(v-avg)<25?(avg-v)*.35:0)+(v-avg)*a.sharpness/100);
+      }
     }
   }
   oc.putImageData(pixels,0,0);
   const rotated=document.createElement('canvas');const turn=((rotation%360)+360)%360;
   rotated.width=turn%180?out.height:out.width;rotated.height=turn%180?out.width:out.height;
-  const rc=rotated.getContext('2d')!;rc.translate(rotated.width/2,rotated.height/2);rc.rotate(turn*Math.PI/180);rc.drawImage(out,-out.width/2,-out.height/2);
+  const rc=rotated.getContext('2d')!;rc.translate(rotated.width/2,rotated.height/2);rc.fillStyle='#fff';rc.fillRect(-rotated.width/2,-rotated.height/2,rotated.width,rotated.height);rc.rotate((turn+adjustments.straighten)*Math.PI/180);rc.drawImage(out,-out.width/2,-out.height/2);
   return rotated;
 }
 

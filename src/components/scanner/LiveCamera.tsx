@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {detectFrame,type Corners,validCorners} from '@/lib/scanner/image';
+import {detectFrame,type Corners,validCorners,loadImage} from '@/lib/scanner/image';
 
 type Capture={file:File;corners:Corners|null};
 const distance=(a:Corners,b:Corners)=>Math.max(...a.map((p,i)=>Math.hypot(p.x-b[i].x,p.y-b[i].y)));
@@ -16,7 +16,10 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
     if(!navigator.mediaDevices?.getUserMedia)throw new Error('Live camera requires HTTPS and a supported browser.');
     const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1920}}});
     if(dead){media.getTracks().forEach(t=>t.stop());return;}
-    stream.current=media;const v=video.current!;v.srcObject=media;await v.play();if(dead)return;
+    stream.current=media;
+    const track=media.getVideoTracks()[0];const capabilities=track.getCapabilities?.() as (MediaTrackCapabilities&{focusMode?:string[]})|undefined;
+    if(capabilities?.focusMode?.includes('continuous'))void track.applyConstraints({advanced:[{focusMode:'continuous'} as MediaTrackConstraintSet]}).catch(()=>{});
+    const v=video.current!;v.srcObject=media;await v.play();if(dead)return;
     function tick(){
      if(dead)return;
      if(v.videoWidth&&v.videoHeight){
@@ -48,8 +51,22 @@ export function LiveCamera({onCapture,onClose}:{onCapture:(capture:Capture)=>voi
    const found=detectFrame(frame,frame.width,frame.height,document.createElement('canvas'),240);
    const previous=last.current;
    // Never warp from a stale outline or an unstable/conflicting detection.
-   const corners=found&&previous&&validCorners(found)&&Date.now()-recent.current<500&&stable.current>=2&&distance(found,previous)<.065?found:null;
-   const blob=await new Promise<Blob>((resolve,reject)=>frame.toBlob(b=>b?resolve(b):reject(new Error('Camera capture failed')),'image/jpeg',.96));
+   let corners=found&&previous&&validCorners(found)&&Date.now()-recent.current<500&&stable.current>=2&&distance(found,previous)<.065?found:null;
+   let blob=await new Promise<Blob>((resolve,reject)=>frame.toBlob(b=>b?resolve(b):reject(new Error('Camera capture failed')),'image/jpeg',.96));
+   // Android Chromium can expose a higher resolution still image through ImageCapture.
+   // Accept it only when it contains the same page, with matching framing.
+   const IC=(window as unknown as {ImageCapture?:new(track:MediaStreamTrack)=>{takePhoto:()=>Promise<Blob>}}).ImageCapture;
+   const track=stream.current?.getVideoTracks()[0];
+   if(IC&&track&&corners){try{
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let still:Blob;try{still=await Promise.race([new IC(track).takePhoto(),new Promise<Blob>((_,reject)=>{timer=setTimeout(()=>reject(Error('Still capture timed out')),2500);})]);}finally{if(timer)clearTimeout(timer);}
+    const u=URL.createObjectURL(still);try{const image=await loadImage(u);const width=image.naturalWidth,height=image.naturalHeight;
+     if(width*height>frame.width*frame.height*1.1&&Math.abs(Math.log((width/height)/(frame.width/frame.height)))<.09){
+      const refined=detectFrame(image,width,height,document.createElement('canvas'),320);
+      if(refined&&distance(refined,corners)<.065&&still.type==='image/jpeg'){blob=still;corners=refined;}
+     }
+    }finally{URL.revokeObjectURL(u);}
+   }catch{/* retain the frozen video frame */}}
    if(!mounted.current)return;stream.current?.getTracks().forEach(t=>t.stop());onCapture({file:new File([blob],'scan-'+Date.now()+'.jpg',{type:'image/jpeg'}),corners});
   }catch(e){if(mounted.current){setError(String(e));locked.current=false;setCapturing(false);}}
  }

@@ -6,16 +6,17 @@ export const defaultAdjustments:Adjustments={brightness:0,contrast:0,sharpness:0
 export const fullCorners: Corners = [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
 
 // Project a rectangle onto a convex quadrilateral (normalized source coordinates).
-export function project(c: Corners, u: number, v: number): Point {
+export function project(c: Corners, u: number, v: number): Point {return projector(c)(u,v);}
+function projector(c:Corners):(u:number,v:number)=>Point{
   const [a,b,d,e] = c;
   const dx1=b.x-d.x, dx2=e.x-d.x, dx3=a.x-b.x+d.x-e.x;
   const dy1=b.y-d.y, dy2=e.y-d.y, dy3=a.y-b.y+d.y-e.y;
   const det=dx1*dy2-dx2*dy1;
   const g=Math.abs(det)<1e-9?0:(dx3*dy2-dx2*dy3)/det;
   const h=Math.abs(det)<1e-9?0:(dx1*dy3-dx3*dy1)/det;
-  const w=1+g*u+h*v;
+  return (u,v)=>{const w=1+g*u+h*v;
   return {x:(a.x+(b.x-a.x+g*b.x)*u+(e.x-a.x+h*e.x)*v)/w,
-    y:(a.y+(b.y-a.y+g*b.y)*u+(e.y-a.y+h*e.y)*v)/w};
+    y:(a.y+(b.y-a.y+g*b.y)*u+(e.y-a.y+h*e.y)*v)/w};};
 }
 export function validCorners(c: Corners): boolean {
   return c.every((p,i)=> {
@@ -40,8 +41,9 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   out.height=Math.max(1,Math.round(Math.max(dist(c[0],c[3]),dist(c[1],c[2]))));
   const oc=out.getContext('2d')!;const pixels=oc.createImageData(out.width,out.height);
   const clamp=(n:number)=>Math.min(255,Math.max(0,n));
+  const map=projector(c);
   for(let y=0;y<out.height;y++)for(let x=0;x<out.width;x++){
-    const p=project(c,(x+.5)/out.width,(y+.5)/out.height);
+    const p=map((x+.5)/out.width,(y+.5)/out.height);
     const sx=Math.max(0,Math.min(src.width-1,p.x*(src.width-1))),sy=Math.max(0,Math.min(src.height-1,p.y*(src.height-1)));
     const ix=Math.floor(sx),iy=Math.floor(sy),jx=Math.min(ix+1,src.width-1),jy=Math.min(iy+1,src.height-1),fx=sx-ix,fy=sy-iy;
     const sample=(k:number)=> (data[(iy*src.width+ix)*4+k]*(1-fx)+data[(iy*src.width+jx)*4+k]*fx)*(1-fy)+(data[(jy*src.width+ix)*4+k]*(1-fx)+data[(jy*src.width+jx)*4+k]*fx)*fy;
@@ -70,10 +72,10 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
       const bx1=Math.min(31,bx+1),by1=Math.min(31,by+1);
       const factor=(light[by*32+bx]*(1-fx)+light[by*32+bx1]*fx)*(1-fy)+(light[by1*32+bx]*(1-fx)+light[by1*32+bx1]*fx)*fy;
       const i=(y*out.width+x)*4;
-      for(let k=0;k<3;k++)pixels.data[i+k]=clamp((pixels.data[i+k]*factor-128)*1.1+128);
+      for(let k=0;k<3;k++){const v=pixels.data[i+k]*factor;pixels.data[i+k]=clamp(v>205?205+(v-205)*1.25:(v-128)*1.16+128);}
     }
   }
-  const a=adjustments;
+  const a={...adjustments,sharpness:adjustments.sharpness+(filter==='magic'?22:0)};
   if(a.brightness||a.contrast||a.glare)for(let i=0;i<pixels.data.length;i+=4){
     for(let k=0;k<3;k++){
       let v=(pixels.data[i+k]-128)*(1+a.contrast/100)+128+a.brightness;
@@ -98,31 +100,83 @@ export async function renderScan(url:string,c:Corners,filter:Filter,rotation:num
   return rotated;
 }
 
-/** Conservative bright-paper detector. On low contrast or uncertain geometry, keep full image. */
-export function detectBrightPaper(data: Uint8ClampedArray,w:number,h:number):Corners|null{
-  const hist=new Uint32Array(256);const lum=new Uint8Array(w*h);
-  for(let i=0;i<lum.length;i++){lum[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);hist[lum[i]]++;}
-  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
-  let left=0,ls=0,best=0,threshold=0;
-  for(let i=0;i<255;i++){left+=hist[i];ls+=i*hist[i];const right=lum.length-left;if(!left||!right)continue;const score=left*right*(ls/left-(sum-ls)/right)**2;if(score>best){best=score;threshold=i;}}
-  if(threshold<35||threshold>225||!best)return null;
-  const seen=new Uint8Array(lum.length);const queue=new Int32Array(lum.length);let biggest:number[]=[];
-  for(let i=0;i<lum.length;i++){if(seen[i]||lum[i]<=threshold)continue;
-    let head=0,tail=1;queue[0]=i;seen[i]=1;
-    while(head<tail){const n=queue[head++],x=n%w;for(const k of [x>0?n-1:-1,x<w-1?n+1:-1,n>=w?n-w:-1,n+w<lum.length?n+w:-1])if(k>=0&&!seen[k]&&lum[k]>threshold){seen[k]=1;queue[tail++]=k;}}
-    if(tail>biggest.length)biggest=Array.from(queue.subarray(0,tail));
+/** Multi-threshold document detector. Finds convex paper contours and scores actual boundary evidence. */
+export function detectBrightPaper(data:Uint8ClampedArray,w:number,h:number):Corners|null{
+  if(w<16||h<16)return null;
+  const n=w*h,lum=new Uint8Array(n),chroma=new Uint8Array(n),hist=new Uint32Array(256);
+  for(let i=0;i<n;i++){const r=data[i*4],g=data[i*4+1],b=data[i*4+2];lum[i]=Math.round(.299*r+.587*g+.114*b);chroma[i]=Math.max(r,g,b)-Math.min(r,g,b);hist[lum[i]]++;}
+  let total=0;for(let i=0;i<256;i++)total+=hist[i]*i;
+  let left=0,sum=0,bestVariance=0,otsu=0;
+  for(let i=0;i<255;i++){left+=hist[i];sum+=hist[i]*i;const right=n-left;if(!left||!right)continue;const s=left*right*(sum/left-(total-sum)/right)**2;if(s>bestVariance){bestVariance=s;otsu=i;}}
+  const cross=(a:Point,b:Point,c:Point)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+  const area=(p:Point[])=>Math.abs(p.reduce((s,a,i)=>{const b=p[(i+1)%p.length];return s+a.x*b.y-a.y*b.x;},0))/2;
+  function hull(points:Point[]):Point[]{
+    points.sort((a,b)=>a.x-b.x||a.y-b.y);const lower:Point[]=[],upper:Point[]=[];
+    for(const p of points){while(lower.length>1&&cross(lower[lower.length-2],lower[lower.length-1],p)<=0)lower.pop();lower.push(p);}
+    for(let i=points.length-1;i>=0;i--){const p=points[i];while(upper.length>1&&cross(upper[upper.length-2],upper[upper.length-1],p)<=0)upper.pop();upper.push(p);}
+    return lower.slice(0,-1).concat(upper.slice(0,-1));
   }
-  if(biggest.length<lum.length*.18||biggest.length>lum.length*.94)return null;
-  const scores=[Infinity,-Infinity,-Infinity,Infinity];const points:Point[]=Array(4);
-  for(const n of biggest){const x=(n%w)/(w-1),y=Math.floor(n/w)/(h-1),s=x+y,d=x-y;
-    if(s<scores[0]){scores[0]=s;points[0]={x,y};}if(d>scores[1]){scores[1]=d;points[1]={x,y};}if(s>scores[2]){scores[2]=s;points[2]={x,y};}if(d<scores[3]){scores[3]=d;points[3]={x,y};}}
-  const c=points as Corners;if(!validCorners(c))return null;
-  const area=Math.abs(c.reduce((s,p,i)=>{const q=c[(i+1)%4];return s+p.x*q.y-q.x*p.y;},0))/2;
-  return area>.2&&biggest.length/(w*h*area)>.65?c:null;
+  function quad(points:Point[]):Corners|null{
+    const p=hull(points);if(p.length<4)return null;const initial=area(p);
+    while(p.length>4){let index=0,least=Infinity;for(let i=0;i<p.length;i++){const d=Math.abs(cross(p[(i+p.length-1)%p.length],p[i],p[(i+1)%p.length]));if(d<least){least=d;index=i;}}p.splice(index,1);}
+    if(area(p)<initial*.82)return null;
+    const start=p.reduce((idx,v,i)=>v.x/w+v.y/h<p[idx].x/w+p[idx].y/h?i:idx,0);
+    return Array.from({length:4},(_,i)=>({x:p[(start+i)%4].x/(w-1),y:p[(start+i)%4].y/(h-1)})) as Corners;
+  }
+  function sample(x:number,y:number){return lum[Math.max(0,Math.min(h-1,Math.round(y)))*w+Math.max(0,Math.min(w-1,Math.round(x)))];}
+  function sideEvidence(c:Corners){
+    const sideScores:number[]=[];
+    for(let i=0;i<4;i++){
+      const a={x:c[i].x*(w-1),y:c[i].y*(h-1)},b={x:c[(i+1)%4].x*(w-1),y:c[(i+1)%4].y*(h-1)};
+      const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);if(len<Math.min(w,h)*.12)return 0;
+      const nx=-dy/len,ny=dx/len;let hits=0,valid=0;
+      for(let j=1;j<=15;j++){
+        const t=j/16,x=a.x+dx*t,y=a.y+dy*t;
+        if(x<5||x>w-6||y<5||y>h-6)continue;
+        valid++;let difference=0;
+        for(let shift=-2;shift<=2;shift++)difference=Math.max(difference,Math.abs(sample(x+nx*(shift+3),y+ny*(shift+3))-sample(x+nx*(shift-3),y+ny*(shift-3))));
+        if(difference>=13)hits++;
+      }
+      if(valid<5)return 0;sideScores.push(hits/valid);
+    }
+    return Math.min(...sideScores)*.55+sideScores.reduce((s,v)=>s+v,0)/4*.45;
+  }
+  let best:Corners|null=null,bestScore=0;
+  const queue=new Int32Array(n),seen=new Uint8Array(n);
+  const thresholds=[...new Set([Math.max(8,otsu),Math.min(230,otsu+22),Math.max(8,otsu-22),150,195])];
+  for(const threshold of thresholds){
+    for(const mode of [0,1]){
+      seen.fill(0);const qualifies=(i:number)=>lum[i]>threshold&&(mode===0||chroma[i]<55);
+      for(let seed=0;seed<n;seed++){
+        if(seen[seed]||!qualifies(seed))continue;
+        let head=0,tail=1;queue[0]=seed;seen[seed]=1;
+        const minX=new Int32Array(h).fill(w),maxX=new Int32Array(h).fill(-1);
+        while(head<tail){
+          const i=queue[head++],x=i%w,y=(i/w)|0;minX[y]=Math.min(minX[y],x);maxX[y]=Math.max(maxX[y],x);
+          if(x>0){const j=i-1;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
+          if(x<w-1){const j=i+1;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
+          if(y>0){const j=i-w;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
+          if(y<h-1){const j=i+w;if(!seen[j]&&qualifies(j)){seen[j]=1;queue[tail++]=j;}}
+        }
+        if(tail<n*.065||tail>n*.93)continue;
+        const points:Point[]=[];for(let y=0;y<h;y++)if(maxX[y]>=0){points.push({x:minX[y],y},{x:maxX[y],y});}
+        const c=quad(points);if(!c||!validCorners(c))continue;
+        const a=area(c);if(a<.10||a>.92||tail/(n*a)<.5||tail/(n*a)>1.22)continue;
+        const evidence=sideEvidence(c);if(evidence<.40)continue;
+        const score=evidence*.72+Math.sqrt(a)*.28;
+        if(score>bestScore){bestScore=score;best=c;}
+      }
+    }
+  }
+  return best;
+}
+export function detectFrame(source:CanvasImageSource,width:number,height:number,canvas:HTMLCanvasElement,maxSide=280):Corners|null{
+  if(!width||!height)return null;
+  const scale=Math.min(1,maxSide/Math.max(width,height)),w=Math.max(16,Math.round(width*scale)),h=Math.max(16,Math.round(height*scale));
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+  const ctx=canvas.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(source,0,0,w,h);
+  return detectBrightPaper(ctx.getImageData(0,0,w,h).data,w,h);
 }
 export async function autoCorners(url:string):Promise<Corners|null>{
-  const img=await loadImage(url);const s=Math.min(1,360/Math.max(img.naturalWidth,img.naturalHeight));
-  const c=document.createElement('canvas');c.width=Math.max(2,Math.round(img.naturalWidth*s));c.height=Math.max(2,Math.round(img.naturalHeight*s));
-  const ctx=c.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(img,0,0,c.width,c.height);
-  return detectBrightPaper(ctx.getImageData(0,0,c.width,c.height).data,c.width,c.height);
+  const img=await loadImage(url);return detectFrame(img,img.naturalWidth,img.naturalHeight,document.createElement('canvas'),420);
 }

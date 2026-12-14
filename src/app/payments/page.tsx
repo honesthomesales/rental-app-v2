@@ -1,5 +1,7 @@
 'use client'
 
+import PaymentIntelligenceModal from '@/components/tenant-accounts/PaymentIntelligenceModal'
+
 import { useEffect, useState, useRef } from 'react'
 import { XMarkIcon } from '@heroicons/react/24/outline'
 import { downloadAsPDF, downloadAsWord } from '@/lib/form-downloads'
@@ -90,6 +92,7 @@ export default function PaymentsPage() {
   const [leasesNetworkError, setLeasesNetworkError] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [cadenceFilter, setCadenceFilter] = useState('all')
+  const [intelligenceLease, setIntelligenceLease] = useState<string | null>(null)
   const [selectedLease, setSelectedLease] = useState<LeaseRow | null>(null)
   const [showInvoiceModal, setShowInvoiceModal] = useState(false)
   const [invoices, setInvoices] = useState<Invoice[]>([])
@@ -1911,7 +1914,9 @@ p{margin:12pt 0 0}
                 <tbody className="divide-y divide-gray-200">
                   {filteredLeases.map((row, index) => (
                     <tr 
-                      key={row.lease.id} 
+                      key={row.lease.id}
+                      onDoubleClick={e => { if (!(e.target as HTMLElement).closest('button,a,input,select,textarea')) setIntelligenceLease(row.lease.id) }}
+                      title="Double-click to view payment intelligence"
                       className={`hover:bg-blue-50 transition-colors ${
                         index % 2 === 0 ? 'bg-white' : 'bg-gray-50'
                       }`}
@@ -1921,7 +1926,7 @@ p{margin:12pt 0 0}
                         <div className="text-sm text-gray-500">{row.property?.address}</div>
                       </td>
                       <td className="px-4 py-4">
-                        <div className="text-gray-900">{row.tenant?.full_name || `${row.tenant?.first_name} ${row.tenant?.last_name}`}</div>
+                        <button type="button" className="text-left text-gray-900 hover:underline" onClick={() => setIntelligenceLease(row.lease.id)}>{row.tenant?.full_name || `${row.tenant?.first_name} ${row.tenant?.last_name}`}</button>
                       </td>
                       <td className="px-4 py-4 text-center">
                         <span className="px-3 py-1 text-xs font-medium bg-blue-100 text-blue-800 rounded-full">
@@ -2019,6 +2024,7 @@ p{margin:12pt 0 0}
         </div>
       </div>
 
+      {intelligenceLease && <PaymentIntelligenceModal leaseId={intelligenceLease} onClose={() => setIntelligenceLease(null)} />}
       {/* Invoice Modal */}
       {showInvoiceModal && selectedLease && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">

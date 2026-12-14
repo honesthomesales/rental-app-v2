@@ -537,6 +537,7 @@ export default function LateTenantsPanel({ embedded = false }: LateTenantsPanelP
                       </h3>
                       <button type="button" className="text-sm text-gray-600 hover:underline" onClick={() => setIntelligenceLease(tenant.leaseId)}>{tenant.tenant.full_name}</button>
                       <p className="text-xs text-gray-500">{tenant.lease.rent_cadence} • Grace: 0 days</p>
+                       <button type="button" className="text-xs text-blue-700 hover:underline" onClick={() => handleShowAllPayments(tenant)}>All payments</button>
                     </div>
                   </div>
 
@@ -785,7 +786,7 @@ export default function LateTenantsPanel({ embedded = false }: LateTenantsPanelP
                         </div>
                       </td>
                       <td className="px-4 py-4 whitespace-nowrap text-sm font-medium">
-                        <span className="text-gray-500">Open a late period</span>
+                        <button type="button" className="text-blue-700 hover:underline" onClick={() => handleShowAllPayments(tenant)}>All payments</button>
                       </td>
                     </tr>
                   ))}
@@ -799,8 +800,8 @@ export default function LateTenantsPanel({ embedded = false }: LateTenantsPanelP
                 <div 
                   key={index} 
                   className={`p-4 border-b border-gray-200 last:border-b-0 cursor-pointer ${getDaysLateBorder(tenant.daysLate)}`}
-                  onDoubleClick={() => handleShowAllPayments(tenant)}
-                  title="Double-tap to view payments"
+                  onDoubleClick={e => { if (!(e.target as HTMLElement).closest('button,a,input,select,textarea')) setIntelligenceLease(tenant.leaseId) }}
+                  title="Double-click to view payment intelligence"
                 >
                   <div className="flex items-start justify-between mb-3">
                     <div className="flex items-center flex-1">
@@ -812,12 +813,13 @@ export default function LateTenantsPanel({ embedded = false }: LateTenantsPanelP
                         <div className="text-xs text-gray-500 truncate">
                           {tenant.property.address || 'No address'}
                         </div>
-                        <div className="text-sm text-gray-600 mt-1">
+                        <button type="button" className="text-sm text-gray-600 mt-1 hover:underline" onClick={() => setIntelligenceLease(tenant.leaseId)}>
                           {tenant.tenant.full_name}
-                        </div>
+                        </button>
                         <div className="text-xs text-gray-500">
                           {tenant.lease.rent_cadence}
                         </div>
+                        <button type="button" className="text-xs text-blue-700 hover:underline" onClick={() => handleShowAllPayments(tenant)}>All payments</button>
                       </div>
                     </div>
                   </div>
